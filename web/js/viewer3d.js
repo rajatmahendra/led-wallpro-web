@@ -76,21 +76,26 @@ export function buildSceneGeometry(report, view) {
     const aspect = clamp((report.exactWm || 3.84) / Math.max(0.2, report.exactHm || 2.88), 0.45, 3.0);
     const wallW = aspect >= 1 ? 2.55 : 2.0 * aspect;
     const wallH = wallW / aspect;
-    const wallD = clamp(((report.cabinet?.spec?.d || 100) / 1000) * 2.2, 0.14, 0.34);
+    const isMag = Boolean(report.isMagneticFrame);
+    const wallD = isMag
+      ? 0.055
+      : clamp(((report.cabinet?.spec?.d || 100) / 1000) * 2.2, 0.14, 0.34);
 
     // Structural rear rails & stanchions
-    const strutZ = -wallD * 0.5 - 0.14 - exp * 0.55;
-    const railCount = Math.min(3, cabRows);
+    const strutZ = isMag
+      ? (-wallD * 0.5 - 0.065 - exp * 0.45)
+      : (-wallD * 0.5 - 0.14 - exp * 0.55);
+    const railCount = isMag ? clamp(report.modRows || cabRows, 2, 8) : Math.min(3, cabRows);
     for (let r = 0; r <= railCount; r++) {
       const t = railCount === 0 ? 0.5 : r / railCount;
-      const ry = -wallH * 0.42 + t * (wallH * 0.84);
-      boxes.push({ cx: 0, cy: ry, cz: strutZ, sx: wallW * 1.04, sy: 0.055, sz: 0.055, f: structCol, b: structCol, s: frameSide, tag: '' });
+      const ry = -wallH * 0.44 + t * (wallH * 0.88);
+      boxes.push({ cx: 0, cy: ry, cz: strutZ, sx: wallW * 1.03, sy: isMag ? 0.04 : 0.055, sz: isMag ? 0.04 : 0.055, f: structCol, b: structCol, s: frameSide, tag: '' });
     }
-    const vCount = Math.max(2, Math.min(4, cabCols));
+    const vCount = Math.max(2, Math.min(isMag ? 5 : 4, cabCols));
     for (let c = 0; c < vCount; c++) {
       const t = c / (vCount - 1);
-      const cx = -wallW * 0.45 + t * (wallW * 0.9);
-      boxes.push({ cx, cy: 0, cz: strutZ - 0.045, sx: 0.055, sy: wallH * 1.08, sz: 0.06, f: structCol, b: structCol, s: frameSide, tag: '' });
+      const cx = -wallW * 0.46 + t * (wallW * 0.92);
+      boxes.push({ cx, cy: 0, cz: strutZ - 0.04, sx: isMag ? 0.042 : 0.055, sy: wallH * 1.06, sz: isMag ? 0.045 : 0.06, f: structCol, b: structCol, s: frameSide, tag: '' });
     }
 
     const cw = wallW / cabCols;
@@ -99,21 +104,31 @@ export function buildSceneGeometry(report, view) {
       for (let c = 0; c < cabCols; c++) {
         const cx = -wallW * 0.5 + (c + 0.5) * cw;
         const cy = wallH * 0.5 - (r + 0.5) * ch;
-        boxes.push({
-          cx, cy, cz: 0,
-          sx: cw - 0.014, sy: ch - 0.014, sz: wallD,
-          f: darkFace, b: frameMetal, s: frameSide, t: frameTrim,
-          stroke: cyan, tag: 'cab_body',
-        });
+        if (!isMag) {
+          boxes.push({
+            cx, cy, cz: 0,
+            sx: cw - 0.014, sy: ch - 0.014, sz: wallD,
+            f: darkFace, b: frameMetal, s: frameSide, t: frameTrim,
+            stroke: cyan, tag: 'cab_body',
+          });
+        } else {
+          // Thin ferromagnetic module backing plate with magnetic corner standoffs
+          boxes.push({
+            cx, cy, cz: 0,
+            sx: cw - 0.01, sy: ch - 0.01, sz: wallD,
+            f: darkFace, b: frameSide, s: frameMetal, t: frameTrim,
+            tag: 'cab_body',
+          });
+        }
         // Rear SMPS + RX card
         boxes.push({
-          cx: cx - cw * 0.16, cy: cy + ch * 0.05, cz: -wallD * 0.5 - 0.028 - exp * 0.28,
-          sx: cw * 0.36, sy: ch * 0.46, sz: 0.035,
+          cx: cx - cw * 0.16, cy: cy + ch * 0.05, cz: -wallD * 0.5 - 0.024 - exp * 0.28,
+          sx: cw * (isMag ? 0.30 : 0.36), sy: ch * (isMag ? 0.38 : 0.46), sz: 0.03,
           f: smpsSilver, b: smpsSilver, s: smpsDark, tag: 'smps',
         });
         boxes.push({
-          cx: cx + cw * 0.20, cy: cy - ch * 0.05, cz: -wallD * 0.5 - 0.028 - exp * 0.28,
-          sx: cw * 0.28, sy: ch * 0.34, sz: 0.03,
+          cx: cx + cw * 0.20, cy: cy - ch * 0.05, cz: -wallD * 0.5 - 0.024 - exp * 0.28,
+          sx: cw * (isMag ? 0.24 : 0.28), sy: ch * (isMag ? 0.28 : 0.34), sz: 0.028,
           f: rxGreen, b: rxGreen, s: hexToRgb('#064E3B'), tag: 'rx',
         });
       }
@@ -121,12 +136,13 @@ export function buildSceneGeometry(report, view) {
 
     // Front illuminated display plane cleanly offset forward (+Z is camera side in WebGL right-handed coords)
     boxes.push({
-      cx: 0, cy: 0, cz: wallD * 0.5 + 0.025 + exp * 0.52,
-      sx: wallW - 0.02, sy: wallH - 0.02, sz: 0.016,
+      cx: 0, cy: 0, cz: wallD * 0.5 + 0.022 + exp * 0.52,
+      sx: wallW - 0.018, sy: wallH - 0.018, sz: 0.016,
       f: darkFace, b: frameSide, s: frameSide, tag: 'screen',
-      gridCabCols: cabCols, gridCabRows: cabRows,
-      gridTileCols: clamp(cabCols * modsPerCabW, 1, 24),
-      gridTileRows: clamp(cabRows * modsPerCabH, 1, 24),
+      gridCabCols: isMag ? clamp(report.modCols || cabCols, 1, 16) : cabCols,
+      gridCabRows: isMag ? clamp(report.modRows || cabRows, 1, 12) : cabRows,
+      gridTileCols: isMag ? clamp(report.modCols || cabCols, 1, 24) : clamp(cabCols * modsPerCabW, 1, 24),
+      gridTileRows: isMag ? clamp(report.modRows || cabRows, 1, 24) : clamp(cabRows * modsPerCabH, 1, 24),
     });
   } else if (view.subject === 'CABINET') {
     const aspect = clamp((report.cabinet?.spec?.w || 960) / Math.max(100, report.cabinet?.spec?.h || 960), 0.48, 1.85);

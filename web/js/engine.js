@@ -137,6 +137,23 @@ function computeAspectRatio(r) {
 
 function recommendCabinet(env, mounting, pitch, modW, modH, modCols, modRows, isCoastal) {
   const byId = (id) => CABINETS.find((c) => c.id === id) || CABINETS[0];
+  if (mounting === 'MAGNETIC_FRAME') {
+    const cab = env === 'OUTDOOR' ? byId('cab_mag_ms_out') : byId('cab_mag_ms_in');
+    const modsPerCabW = Math.max(1, Math.round(cab.w / Math.max(1, modW)));
+    const modsPerCabH = Math.max(1, Math.round(cab.h / Math.max(1, modH)));
+    const cabCols = Math.max(1, Math.ceil(modCols / modsPerCabW));
+    const cabRows = Math.max(1, Math.ceil(modRows / modsPerCabH));
+    return {
+      spec: cab,
+      isMagneticFrame: true,
+      cabCols,
+      cabRows,
+      totalCabinets: 0,
+      modsPerCabW,
+      modsPerCabH,
+      coveragePct: 100,
+    };
+  }
   let cab;
   if (env === 'INDOOR') {
     if (mounting === 'TRUSS_HANGING') cab = byId('cab_diecast_500x1000');
@@ -159,7 +176,7 @@ function recommendCabinet(env, mounting, pitch, modW, modH, modCols, modRows, is
   const totalSlots = Math.max(1, totalCabinets * modsPerCabW * modsPerCabH);
   const coveragePct = Math.min(100, Math.max(50, Math.round(((modCols * modRows) / totalSlots) * 100)));
 
-  return { spec: cab, cabCols, cabRows, totalCabinets, modsPerCabW, modsPerCabH, coveragePct };
+  return { spec: cab, isMagneticFrame: false, cabCols, cabRows, totalCabinets, modsPerCabW, modsPerCabH, coveragePct };
 }
 
 export function calculateWall(input, sparesState) {
@@ -229,9 +246,17 @@ export function calculateWall(input, sparesState) {
   const optViewM = pitch ? pitch.optM : Math.max(1.8, derivedPitchMm * 2.2);
   const maxViewM = pitch ? pitch.maxM : Math.max(10, derivedPitchMm * 18.0);
 
+  const isMagneticFrame = input.mounting === 'MAGNETIC_FRAME';
   const cabinet = recommendCabinet(env, input.mounting, pitch, modW, modH, modCols, modRows, input.isCoastal);
+  const magneticPillars = isMagneticFrame ? totalModules * 4 : 0;
+  const controlZones = isMagneticFrame ? Math.max(1, Math.ceil(totalModules / (env === 'OUTDOOR' ? 6 : 8))) : cabinet.totalCabinets;
+  const msFrameProfile = isMagneticFrame
+    ? (env === 'OUTDOOR' ? '40×40×2.0 mm Epoxy/HDG MS Tube Grid + Rear Canopy' : '25×25×1.6 mm Painted MS Tube Grid (Flat ±1.0 mm)')
+    : '';
 
-  const totalWeightKg = Math.max(cabinet.totalCabinets * cabinet.spec.kg, areaSqM * (pitch ? pitch.kgSqM : 28));
+  const totalWeightKg = isMagneticFrame
+    ? Math.max(totalModules * (env === 'OUTDOOR' ? 0.62 : 0.42), areaSqM * (env === 'OUTDOOR' ? 24 : 16))
+    : Math.max(cabinet.totalCabinets * cabinet.spec.kg, areaSqM * (pitch ? pitch.kgSqM : 28));
   const windSpeedKmh = env === 'INDOOR' ? 0 : input.isCoastal ? 150 : input.isMonsoon ? 130 : 120;
   const windMs = windSpeedKmh / 3.6;
   const windPressureNm2 = windSpeedKmh > 0 ? 0.613 * windMs * windMs : 0;
@@ -239,6 +264,20 @@ export function calculateWall(input, sparesState) {
 
   const humidity = Math.round(sanitize(input.humidity, 60, 10, 100));
   const ambientC = Math.round(sanitize(input.ambientC, 35, -10, 65));
+
+  if (isMagneticFrame) {
+    if (env === 'OUTDOOR') {
+      warnings.push('Outdoor Magnetic MS Frame Safety: Attach SS304 steel safety tether wires on EVERY module, use IP65 front/rear potted modules, and enclose rear SMPS/RX bays with a waterproof ventilated canopy.');
+      if (input.isCoastal || windSpeedKmh >= 150) {
+        warnings.push('High Wind / Coastal Warning: Magnetic suction alone can dislodge panels in 150 km/h gusts. Use M6 high-pull neodymium magnets + safety screws, or switch to bolted IP65 cabinets.');
+      }
+      if (input.isMonsoon) {
+        warnings.push('Outdoor Magnetic Rust Control: Coat welded MS tube joints with zinc-chromate primer + 2-coat epoxy PU so rust does not weaken magnetic grip.');
+      }
+    } else if (pitch && pitch.pitchMm <= 1.53) {
+      warnings.push('Fine-Pitch Magnetic Alignment: Keep MS hollow-tube frame laser-flat within ±0.8 mm and use a vacuum suction tool only to avoid module seams or crushed SMD beads.');
+    }
+  }
 
   if (env === 'OUTDOOR') {
     if (input.isCoastal) {
@@ -269,10 +308,14 @@ export function calculateWall(input, sparesState) {
   const thermalFactor = ambientC > 40 ? Math.max(0.65, 1 - (ambientC - 40) * 0.02) : 1.0;
   const effectiveSmpsW = Math.max(10, smps.w * SAFE_SMPS_LOAD * thermalFactor);
   const modsPerSmps = Math.max(1, Math.floor(effectiveSmpsW / modPowerW));
-  const smpsCount = Math.max(cabinet.totalCabinets, Math.ceil(totalModules / modsPerSmps));
+  const smpsCount = isMagneticFrame
+    ? Math.max(1, Math.ceil(totalModules / modsPerSmps))
+    : Math.max(cabinet.totalCabinets, Math.ceil(totalModules / modsPerSmps));
 
   const dcPeakW = totalModules * modPowerW;
-  const overheadW = cabinet.totalCabinets * (env === 'OUTDOOR' ? 28 : 15);
+  const overheadW = isMagneticFrame
+    ? controlZones * (env === 'OUTDOOR' ? 22 : 12)
+    : cabinet.totalCabinets * (env === 'OUTDOOR' ? 28 : 15);
   const peakAcW = dcPeakW / smpsEff + overheadW;
   const peakKw = peakAcW / 1000;
   const avgKw = peakKw * (env === 'OUTDOOR' ? 0.40 : 0.35);
@@ -307,6 +350,7 @@ export function calculateWall(input, sparesState) {
 
   // Structural Metal Scoring (SS304/316, Al Alloy 6061, Al Alloy 6063, Galvanized MS, Mild Steel)
   const recommendedId = (() => {
+    if (isMagneticFrame) return env === 'OUTDOOR' ? 'metal_hdg_ms' : 'metal_ms_painted';
     if (input.mounting === 'TRUSS_HANGING') return 'metal_al6061';
     if (env === 'INDOOR' && totalWeightKg < 280) return 'metal_al6063';
     if (env === 'OUTDOOR' && input.isCoastal) return 'metal_al6061';
@@ -318,10 +362,28 @@ export function calculateWall(input, sparesState) {
     : '';
   const primaryId = overrideId || recommendedId;
 
+  if (isMagneticFrame && ['metal_al6061', 'metal_al6063', 'metal_ss304'].includes(primaryId)) {
+    warnings.push(`Magnetic Hold Alert: Magnets do NOT stick directly to ${primaryId === 'metal_ss304' ? 'SS304/316' : 'Aluminum'}. Weld or rivet ferrous MS flat strips behind every module row.`);
+  }
+
   const metalScores = STRUCTURAL_METALS.map((m) => {
     let score = 75;
     let verdict = '';
-    if (m.id === 'metal_al6061') {
+    if (isMagneticFrame) {
+      if (m.id === 'metal_ms_painted') {
+        score = env === 'INDOOR' ? 98 : 74;
+        verdict = env === 'INDOOR' ? 'Best for magnetic direct-mount (strong hold, low cost)' : 'Magnetic hold OK — requires epoxy rust coating';
+      } else if (m.id === 'metal_hdg_ms') {
+        score = env === 'OUTDOOR' ? 97 : 86;
+        verdict = env === 'OUTDOOR' ? 'Best outdoor MS magnetic grid (rust-resistant + hold)' : 'Heavy-duty galvanized magnetic frame';
+      } else if (m.id === 'metal_ss304') {
+        score = input.isCoastal ? 84 : 72;
+        verdict = 'For bolts/anchors/safety tethers (low magnet hold)';
+      } else {
+        score = 38;
+        verdict = 'Non-magnetic — needs MS flat strips for module magnets';
+      }
+    } else if (m.id === 'metal_al6061') {
       score = input.mounting === 'TRUSS_HANGING' ? 98 : input.isCoastal ? 95 : input.isMonsoon && env === 'OUTDOOR' ? 90 : env === 'INDOOR' ? 88 : 82;
       verdict = m.id === recommendedId ? 'Best overall structural choice' : input.mounting === 'UNIPOLE' ? 'Top rust resistance, higher cost' : 'Premium lightweight alloy';
     } else if (m.id === 'metal_al6063') {
@@ -341,9 +403,13 @@ export function calculateWall(input, sparesState) {
   }).sort((a, b) => b.score - a.score);
 
   const primaryMetal = metalScores.find((m) => m.id === primaryId) || metalScores[0];
-  const fastenerSpec = env === 'OUTDOOR'
-    ? (input.isCoastal ? 'SS316 Marine-Grade M10/M12 Wedge Anchors' : 'SS304 M10/M12 Expansion Bolts & Lock Nuts')
-    : 'Grade 8.8 Galv M8/M10 Anchors & SS304 Z-Clips';
+  const fastenerSpec = isMagneticFrame
+    ? (env === 'OUTDOOR'
+        ? `${magneticPillars}× M6 Neodymium Magnets + SS304 Safety Tethers`
+        : `${magneticPillars}× M4/M6 Neodymium Magnets (4/mod) + Anchors`)
+    : env === 'OUTDOOR'
+      ? (input.isCoastal ? 'SS316 Marine-Grade M10/M12 Wedge Anchors' : 'SS304 M10/M12 Expansion Bolts & Lock Nuts')
+      : 'Grade 8.8 Galv M8/M10 Anchors & SS304 Z-Clips';
 
   // Spares Kit (scalable & editable)
   const preset = SPARES_PRESETS[sparesState.preset] || SPARES_PRESETS.STANDARD;
@@ -351,11 +417,14 @@ export function calculateWall(input, sparesState) {
   const autoSpares = {
     modules: Math.max(2, Math.ceil(totalModules * preset.modulePct * envBoost)),
     smps: Math.max(1, Math.ceil(smpsCount * preset.smpsPct * envBoost)),
-    rx: Math.max(1, Math.ceil(cabinet.totalCabinets * preset.rxPct * envBoost)),
+    rx: Math.max(1, Math.ceil(controlZones * preset.rxPct * envBoost)),
     hub75: Math.max(4, Math.ceil(totalModules * 0.06)),
     cat6: Math.max(2, ports8Bit + 1),
-    kits: Math.max(1, Math.ceil(cabinet.totalCabinets / 12)),
+    kits: Math.max(1, Math.ceil(isMagneticFrame ? totalModules / 24 : cabinet.totalCabinets / 12)),
   };
+  const scaleLabel = isMagneticFrame
+    ? `Cabinetless magnetic MS frame (${totalModules} modules, ${env})`
+    : `${cabinet.totalCabinets} cabinets (${env})`;
   const spares = sparesState.manual
     ? {
         modules: Math.max(0, Math.round(sparesState.modules)),
@@ -364,11 +433,11 @@ export function calculateWall(input, sparesState) {
         hub75: Math.max(0, Math.round(sparesState.hub75)),
         cat6: Math.max(0, Math.round(sparesState.cat6)),
         kits: Math.max(0, Math.round(sparesState.kits)),
-        scaleNote: `Custom manual counts (${cabinet.totalCabinets} cabinets, ${env})`,
+        scaleNote: `Custom manual counts (${scaleLabel})`,
       }
     : {
         ...autoSpares,
-        scaleNote: `${preset.label} scaled for ${cabinet.totalCabinets} cabinets (${env}${input.isCoastal ? ', coastal' : ''}${input.isMonsoon && env === 'OUTDOOR' ? ', monsoon' : ''})`,
+        scaleNote: `${preset.label} scaled for ${scaleLabel}${input.isCoastal ? ', coastal' : ''}${input.isMonsoon && env === 'OUTDOOR' ? ', monsoon' : ''}`,
       };
 
   const dailyKwh = avgKw * sanitize(input.dailyHours, 10, 0.5, 24);
@@ -387,6 +456,7 @@ export function calculateWall(input, sparesState) {
     minViewM, optViewM, maxViewM,
     totalWeightKg, windSpeedKmh, windPressureNm2, windLoadKn,
     humidity, ambientC,
+    isMagneticFrame, magneticPillars, controlZones, msFrameProfile,
     cabinet,
     smps, smpsCount, effectiveSmpsW, modsPerSmps,
     peakKw, avgKw, apparentKva, pf, ampsPerPhase,
@@ -465,11 +535,16 @@ export function buildWhatsAppSummary(report, pricing, quote, brand, buildName) {
   lines.push(`Client/Site: ${pricing.clientName} (${buildName})`);
   lines.push('');
   lines.push('*1. Display Specifications*');
-  lines.push(`• Type: ${report.env === 'OUTDOOR' ? 'Outdoor' : 'Indoor'} • ${report.pitchLabel}`);
+  lines.push(`• Type: ${report.env === 'OUTDOOR' ? 'Outdoor' : 'Indoor'} • ${report.isMagneticFrame ? 'Magnetic MS Frame (Cabinetless)' : 'Cabinet System'} • ${report.pitchLabel}`);
   lines.push(`• Size: *${f2(report.exactWft)} × ${f2(report.exactHft)} ft* (${f2(report.exactWm)} × ${f2(report.exactHm)} m)`);
   lines.push(`• Area: ${f1(report.areaSqFt)} ft² (${f2(report.areaSqM)} m²) • ${report.aspectRatioText}`);
   lines.push(`• Resolution: *${report.totalResW} × ${report.totalResH} px* (${f1(report.totalPixels / 1e6)} MP)`);
-  lines.push(`• Cabinet: ${report.cabinet.totalCabinets}× ${report.cabinet.spec.name} (${report.cabinet.spec.ip})`);
+  if (report.isMagneticFrame) {
+    lines.push(`• Mount: *0 Cabinets* — ${report.totalModules} modules stuck via ${report.magneticPillars}× magnets on MS Frame`);
+    lines.push(`• Frame Tube: ${report.msFrameProfile}`);
+  } else {
+    lines.push(`• Cabinet: ${report.cabinet.totalCabinets}× ${report.cabinet.spec.name} (${report.cabinet.spec.ip})`);
+  }
   lines.push(`• Structure Metal: *${report.primaryMetal.shortName}* (${report.fastenerSpec})`);
   lines.push('');
   lines.push('*2. Power & Electrical Estimate*');

@@ -162,7 +162,12 @@ object QuoteAndPdfEngine {
             appendLine("• Wall Size: *${f2(report.exactWidthFeet)} × ${f2(report.exactHeightFeet)} ft* (${f2(report.exactWidthMeters)} × ${f2(report.exactHeightMeters)} m)")
             appendLine("• Area: ${f1(report.areaSqFeet)} ft² (${f2(report.areaSqMeters)} m²) • ${report.aspectRatioText}")
             appendLine("• Resolution: *${report.totalResW} × ${report.totalResH} px* (${f1(report.totalPixels / 1_000_000.0)} MP)")
-            appendLine("• Cabinet: ${report.cabinet.totalCabinets}× ${report.cabinet.recommended.name} (${report.cabinet.recommended.ipRating})")
+            if (report.cabinet.isMagneticFrame) {
+                appendLine("• Mount: *0 Cabinets* — ${report.totalModules} modules by ${report.cabinet.magneticPillarsCount}× magnets on MS Frame")
+                appendLine("• MS Frame: ${report.structure.frameProfileSpec}")
+            } else {
+                appendLine("• Cabinet: ${report.cabinet.totalCabinets}× ${report.cabinet.recommended.name} (${report.cabinet.recommended.ipRating})")
+            }
             appendLine("• Structure Metal: *${report.structure.primaryMetal.shortName}* (${report.structure.fastenerSpec})")
             appendLine()
             appendLine("*2. Power & Electrical Estimate*")
@@ -325,15 +330,15 @@ object QuoteAndPdfEngine {
         }
 
         drawSectionBox(
-            28f, y, 262f, 146f, "DISPLAY MATRIX, CABINET & VIEWING",
+            28f, y, 262f, 146f, if (report.cabinet.isMagneticFrame) "DISPLAY MATRIX & MAGNETIC MS FRAME" else "DISPLAY MATRIX, CABINET & VIEWING",
             listOf(
                 "Wall Size (ft)" to "${f2(report.exactWidthFeet)} × ${f2(report.exactHeightFeet)} ft",
                 "Wall Size (m)" to "${f2(report.exactWidthMeters)} × ${f2(report.exactHeightMeters)} m",
                 "Area / Ratio" to "${f1(report.areaSqFeet)} ft² (${report.aspectRatioText})",
-                "Matrix (Mod / Cab)" to "${report.modulesCols}×${report.modulesRows} mod • ${report.cabinet.cabinetCols}×${report.cabinet.cabinetRows} cab",
+                (if (report.cabinet.isMagneticFrame) "Mag Module Grid" else "Matrix (Mod / Cab)") to (if (report.cabinet.isMagneticFrame) "${report.modulesCols}×${report.modulesRows} mod (0 cab)" else "${report.modulesCols}×${report.modulesRows} mod • ${report.cabinet.cabinetCols}×${report.cabinet.cabinetRows} cab"),
                 "Resolution" to "${report.totalResW} × ${report.totalResH} px (${f1(report.totalPixels / 1_000_000.0)} MP)",
                 "Viewing Dist." to "Min ${f1(report.minViewDistM)}m • Opt ${f1(report.optViewDistM)}m",
-                "Cabinet / Weight" to "${report.cabinet.recommended.ipRating} • ${f0(report.totalWeightKg)} kg",
+                (if (report.cabinet.isMagneticFrame) "Magnets / Weight" else "Cabinet / Weight") to (if (report.cabinet.isMagneticFrame) "${report.cabinet.magneticPillarsCount}× mag • ${f0(report.totalWeightKg)} kg" else "${report.cabinet.recommended.ipRating} • ${f0(report.totalWeightKg)} kg"),
             ),
         )
         drawSectionBox(
@@ -345,12 +350,12 @@ object QuoteAndPdfEngine {
                 "Main AC Feeder" to "${f1(report.wiring.mainAcCableMm2)}mm² (${report.wiring.mainAcAwg}) Cu",
                 "DC 5V / Drop" to "${f1(report.wiring.dcJumperCableMm2)}mm² • ΔV ${f2(report.wiring.dcVoltageDropVolts)}V",
                 "Data / Controller" to "${report.wiring.ethernetPortsPrimary} port • ${report.wiring.recommendedController.model}",
-                "Frame Metal" to "${report.structure.primaryMetal.shortName} • ${if (report.input.isCoastalOrHighWind) "SS316" else "SS304"}",
+                "Frame Metal" to "${report.structure.primaryMetal.shortName} • ${if (report.cabinet.isMagneticFrame) "Magnets" else if (report.input.isCoastalOrHighWind) "SS316" else "SS304"}",
             ),
         )
         y += 156f
 
-        // ── MINI CABINET MATRIX VISUAL & WIND STRIP ───────────────────────────
+        // ── MINI CABINET / MAGNETIC MATRIX VISUAL & WIND STRIP ────────────────
         fill.color = Color.parseColor("#FFFBEB")
         c.drawRoundRect(RectF(28f, y, 567f, y + 40f), 6f, 6f, fill)
         val warnStroke = Paint(stroke).apply { color = Color.parseColor("#F59E0B") }
@@ -360,11 +365,11 @@ object QuoteAndPdfEngine {
         } else {
             "Indoor: ${report.input.ambientTempC}°C ambient, ${report.input.humidityPercent}% RH • ${report.perPhaseLoadHint}"
         }
-        c.drawText("CABINET LAYOUT & ENVIRONMENT", 38f, y + 13f, Paint(headP).apply { color = amber; textSize = 7.4f })
+        c.drawText(if (report.cabinet.isMagneticFrame) "MAGNETIC MS FRAME (CABINETLESS) & ENVIRONMENT" else "CABINET LAYOUT & ENVIRONMENT", 38f, y + 13f, Paint(headP).apply { color = amber; textSize = 7.4f })
         c.drawText(envSummary.take(80), 38f, y + 26f, bodyP)
-        // Mini cabinet grid diagram on right side of strip
-        val gCols = report.cabinet.cabinetCols.coerceIn(1, 10)
-        val gRows = report.cabinet.cabinetRows.coerceIn(1, 6)
+        // Mini grid diagram on right side of strip
+        val gCols = (if (report.cabinet.isMagneticFrame) report.modulesCols else report.cabinet.cabinetCols).coerceIn(1, 10)
+        val gRows = (if (report.cabinet.isMagneticFrame) report.modulesRows else report.cabinet.cabinetRows).coerceIn(1, 6)
         val gw = 64f
         val gh = 26f
         val gx0 = 492f

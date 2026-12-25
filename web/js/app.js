@@ -558,9 +558,9 @@ function buildCalcOutputsHtml(r) {
         <div class="metric-note">Avg ${f2(r.avgKw)} kW • ${r.genKva} kVA DG</div>
       </div>
       <div class="metric-box">
-        <div class="metric-label">Cabinets</div>
-        <div class="metric-value">${r.cabinet.totalCabinets} pcs</div>
-        <div class="metric-note">${r.cabinet.cabCols}×${r.cabinet.cabRows} • ${f0(r.totalWeightKg)} kg</div>
+        <div class="metric-label">${r.isMagneticFrame ? 'Magnetic Mount' : 'Cabinets'}</div>
+        <div class="metric-value">${r.isMagneticFrame ? '0 Cabinets' : `${r.cabinet.totalCabinets} pcs`}</div>
+        <div class="metric-note">${r.isMagneticFrame ? `${r.totalModules} mods • ${r.magneticPillars} magnets` : `${r.cabinet.cabCols}×${r.cabinet.cabRows} • ${f0(r.totalWeightKg)} kg`}</div>
       </div>
     </div>
 
@@ -583,14 +583,20 @@ function buildCalcOutputsHtml(r) {
     <div class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">Cabinet Layout &amp; Electrical Summary</h2>
+          <h2 class="card-title">${r.isMagneticFrame ? 'Magnetic MS Frame Layout &amp; Electrical' : 'Cabinet Layout &amp; Electrical Summary'}</h2>
           <p class="card-sub">${esc(r.cabinet.spec.name)} (${esc(r.cabinet.spec.ip)})</p>
         </div>
         <span class="badge">${r.modCols}×${r.modRows} mods</span>
       </div>
       <div class="cab-preview-wrap">
-        <div class="cab-svg-box">${buildCabinetGridSvg(r.cabinet.cabCols, r.cabinet.cabRows)}</div>
+        <div class="cab-svg-box">${buildCabinetGridSvg(r.isMagneticFrame ? r.modCols : r.cabinet.cabCols, r.isMagneticFrame ? r.modRows : r.cabinet.cabRows)}</div>
         <div class="spec-list" style="flex:1;min-width:210px;">
+          ${r.isMagneticFrame ? `
+            <div class="spec-row"><span class="spec-k">Mount Type</span><span class="spec-v" style="color:var(--green);">Cabinetless • Magnets on MS</span></div>
+            <div class="spec-row"><span class="spec-k">MS Tube Profile</span><span class="spec-v" style="font-size:11px;">${esc(r.msFrameProfile)}</span></div>
+            <div class="spec-row"><span class="spec-k">Magnetic Pillars</span><span class="spec-v">${r.magneticPillars}× (4/mod) • ${f0(r.totalWeightKg)} kg</span></div>
+            <div class="spec-row"><span class="spec-k">RX Control Zones</span><span class="spec-v">${r.controlZones} zones</span></div>
+          ` : ''}
           <div class="spec-row"><span class="spec-k">Per-Phase Hint</span><span class="spec-v" style="font-size:11.5px;">${esc(r.perPhaseHint)}</span></div>
           <div class="spec-row"><span class="spec-k">Main Breaker</span><span class="spec-v">${esc(r.mainBreakerLabel)}</span></div>
           <div class="spec-row"><span class="spec-k">Branch / Safety</span><span class="spec-v">${r.branchCircuits}× C${r.branchBreakerA}A • ${esc(r.rccbLabel)}</span></div>
@@ -1046,7 +1052,9 @@ function render3DTab(r) {
 
   const v = state.view3d;
   const subjectDims = v.subject === 'FULL_WALL'
-    ? `${f2(r.exactWft)}×${f2(r.exactHft)} ft • ${r.cabinet.cabCols}×${r.cabinet.cabRows} cab`
+    ? (r.isMagneticFrame
+        ? `${f2(r.exactWft)}×${f2(r.exactHft)} ft • ${r.modCols}×${r.modRows} mag mods`
+        : `${f2(r.exactWft)}×${f2(r.exactHft)} ft • ${r.cabinet.cabCols}×${r.cabinet.cabRows} cab`)
     : v.subject === 'CABINET'
       ? `${r.cabinet.spec.w}×${r.cabinet.spec.h}×${r.cabinet.spec.d} mm • ${r.cabinet.modsPerCabW}×${r.cabinet.modsPerCabH} mod`
       : `${f0(r.modW)}×${f0(r.modH)} mm • ${r.modResW}×${r.modResH} px`;
@@ -1170,8 +1178,8 @@ function render3DTab(r) {
         <button id="btn-3d-edit-calc" class="chip" type="button">Edit in Calc</button>
       </div>
       <div class="spec-list">
-        <div class="spec-row"><span class="spec-k">Wall Matrix</span><span class="spec-v">${r.cabinet.cabCols}×${r.cabinet.cabRows} cabs (${r.modCols}×${r.modRows} mods)</span></div>
-        <div class="spec-row"><span class="spec-k">Cabinet Spec</span><span class="spec-v">${esc(r.cabinet.spec.name)} (${esc(r.cabinet.spec.ip)})</span></div>
+        <div class="spec-row"><span class="spec-k">Wall Matrix</span><span class="spec-v">${r.isMagneticFrame ? `0 cabs • ${r.modCols}×${r.modRows} magnetic mods` : `${r.cabinet.cabCols}×${r.cabinet.cabRows} cabs (${r.modCols}×${r.modRows} mods)`}</span></div>
+        <div class="spec-row"><span class="spec-k">${r.isMagneticFrame ? 'Frame System' : 'Cabinet Spec'}</span><span class="spec-v">${esc(r.isMagneticFrame ? r.msFrameProfile : `${r.cabinet.spec.name} (${r.cabinet.spec.ip})`)}</span></div>
         <div class="spec-row"><span class="spec-k">Modules / Cabinet</span><span class="spec-v">${r.cabinet.modsPerCabW}×${r.cabinet.modsPerCabH} (${r.cabinet.modsPerCabW * r.cabinet.modsPerCabH} pcs)</span></div>
         <div class="spec-row"><span class="spec-k">Primary Metal</span><span class="spec-v">${esc(r.primaryMetal.shortName)} (${r.primaryMetal.score}/100)</span></div>
         <div class="spec-row"><span class="spec-k">Total Weight / Load</span><span class="spec-v">${f0(r.totalWeightKg)} kg • ${f2(r.peakKw)} kW peak</span></div>
@@ -1505,10 +1513,10 @@ function renderPrintQuote(r, q) {
           <div class="pq-row"><span>Exact Size (ft)</span><strong>${f2(r.exactWft)} × ${f2(r.exactHft)} ft</strong></div>
           <div class="pq-row"><span>Exact Size (m)</span><strong>${f2(r.exactWm)} × ${f2(r.exactHm)} m</strong></div>
           <div class="pq-row"><span>Area / Ratio</span><strong>${f1(r.areaSqFt)} ft² (${esc(r.aspectRatioText)})</strong></div>
-          <div class="pq-row"><span>Matrix (Mod / Cab)</span><strong>${r.modCols}×${r.modRows} • ${r.cabinet.cabCols}×${r.cabinet.cabRows}</strong></div>
+          <div class="pq-row"><span>Matrix (${r.isMagneticFrame ? 'Mag Grid' : 'Mod / Cab'})</span><strong>${r.isMagneticFrame ? `${r.modCols}×${r.modRows} mod (0 cab)` : `${r.modCols}×${r.modRows} • ${r.cabinet.cabCols}×${r.cabinet.cabRows}`}</strong></div>
           <div class="pq-row"><span>Resolution</span><strong>${r.totalResW}×${r.totalResH} (${f1(r.totalPixels / 1e6)} MP)</strong></div>
           <div class="pq-row"><span>Viewing Dist.</span><strong>Min ${f1(r.minViewM)}m / Opt ${f1(r.optViewM)}m</strong></div>
-          <div class="pq-row"><span>Cabinet / Weight</span><strong>${esc(r.cabinet.spec.ip)} • ${f0(r.totalWeightKg)} kg</strong></div>
+          <div class="pq-row"><span>${r.isMagneticFrame ? 'Magnets / Weight' : 'Cabinet / Weight'}</span><strong>${r.isMagneticFrame ? `${r.magneticPillars}× mag • ${f0(r.totalWeightKg)} kg` : `${esc(r.cabinet.spec.ip)} • ${f0(r.totalWeightKg)} kg`}</strong></div>
         </div>
       </div>
       <div class="pq-box">
@@ -1520,17 +1528,17 @@ function renderPrintQuote(r, q) {
           <div class="pq-row"><span>Main AC Feeder</span><strong>${esc(r.mainCableLabel)}</strong></div>
           <div class="pq-row"><span>Controller / Ports</span><strong>${esc(r.controller.model)} (${r.ports8Bit}p)</strong></div>
           <div class="pq-row"><span>Structure Metal</span><strong>${esc(r.primaryMetal.shortName)}</strong></div>
-          <div class="pq-row"><span>Fasteners</span><strong>${state.input.isCoastal ? 'SS316 Marine' : 'SS304'}</strong></div>
+          <div class="pq-row"><span>Fasteners</span><strong>${r.isMagneticFrame ? (r.env === 'OUTDOOR' ? 'Magnets + SS Tether' : 'M4/M6 Magnets') : (state.input.isCoastal ? 'SS316 Marine' : 'SS304')}</strong></div>
         </div>
       </div>
     </div>
 
     <div class="pq-strip">
       <div>
-        <strong style="color:#B45309;font-size:9.5px;text-transform:uppercase;">Cabinet Layout &amp; Environment</strong><br/>
-        <span style="font-size:10px;">${r.windLoadKn > 0 ? `Wind @${r.windSpeedKmh} km/h: ${f1(r.windLoadKn)} kN (${f0(r.windPressureNm2)} N/m²) • ` : 'Indoor • '}RH ${r.humidity}% • ${esc(r.perPhaseHint)}</span>
+        <strong style="color:#B45309;font-size:9.5px;text-transform:uppercase;">${r.isMagneticFrame ? 'Magnetic MS Frame (Cabinetless) &amp; Environment' : 'Cabinet Layout &amp; Environment'}</strong><br/>
+        <span style="font-size:10px;">${r.isMagneticFrame ? `${esc(r.msFrameProfile)} • ` : ''}${r.windLoadKn > 0 ? `Wind @${r.windSpeedKmh} km/h: ${f1(r.windLoadKn)} kN (${f0(r.windPressureNm2)} N/m²) • ` : 'Indoor • '}RH ${r.humidity}% • ${esc(r.perPhaseHint)}</span>
       </div>
-      <div>${buildCabinetGridSvg(r.cabinet.cabCols, r.cabinet.cabRows, 96, 40)}</div>
+      <div>${buildCabinetGridSvg(r.isMagneticFrame ? r.modCols : r.cabinet.cabCols, r.isMagneticFrame ? r.modRows : r.cabinet.cabRows, 96, 40)}</div>
     </div>
 
     <div class="pq-box" style="margin-bottom:10px;">
@@ -1611,7 +1619,7 @@ function buildPrint3DPageHtml(r, brandName, logoSrc, gstLine) {
           <img src="${esc(logoSrc)}" alt="Logo" />
           <div>
             <h1>3D Visual Preview — Multi-Angle Layout</h1>
-            <p>${esc(state.pricing.clientName)} • ${f2(r.exactWft)}×${f2(r.exactHft)} ft • ${r.cabinet.cabCols}×${r.cabinet.cabRows} cabs • ${esc(r.primaryMetal.shortName)}</p>
+            <p>${esc(state.pricing.clientName)} • ${f2(r.exactWft)}×${f2(r.exactHft)} ft • ${r.isMagneticFrame ? `${r.totalModules} mag mods (0 cab)` : `${r.cabinet.cabCols}×${r.cabinet.cabRows} cabs`} • ${esc(r.primaryMetal.shortName)}</p>
           </div>
         </div>
         <div style="text-align:right;">
@@ -1624,7 +1632,7 @@ function buildPrint3DPageHtml(r, brandName, logoSrc, gstLine) {
         <h3>3D Configuration Notes</h3>
         <div class="pq-rows">
           <div class="pq-row"><span>Display &amp; Pitch</span><strong>${r.env} • ${esc(r.pitchLabel)} (${r.totalResW}×${r.totalResH} px)</strong></div>
-          <div class="pq-row"><span>Cabinet Array</span><strong>${r.cabinet.totalCabinets}× ${esc(r.cabinet.spec.name)} (${r.cabinet.cabCols}×${r.cabinet.cabRows})</strong></div>
+          <div class="pq-row"><span>${r.isMagneticFrame ? 'Magnetic Mount' : 'Cabinet Array'}</span><strong>${r.isMagneticFrame ? `0 Cabinets • ${r.totalModules} mods (${r.magneticPillars}× magnets)` : `${r.cabinet.totalCabinets}× ${esc(r.cabinet.spec.name)} (${r.cabinet.cabCols}×${r.cabinet.cabRows})`}</strong></div>
           <div class="pq-row"><span>Structure Metal</span><strong>${esc(r.primaryMetal.shortName)} • ${esc(r.fastenerSpec)}</strong></div>
           <div class="pq-row"><span>Estimated Total Weight</span><strong>${f0(r.totalWeightKg)} kg</strong></div>
         </div>

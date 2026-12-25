@@ -7,6 +7,7 @@ enum class WallEnvironment(val label: String, val shortLabel: String) {
 
 enum class MountingType(val label: String, val description: String) {
     WALL_MOUNT("Wall Mount", "Flat bracket or MS frame anchored to masonry/concrete wall"),
+    MAGNETIC_FRAME("Magnetic (MS Frame)", "Cabinetless — LED modules stick directly onto MS tube frame by magnets"),
     TRUSS_HANGING("Truss / Hanging", "Overhead rigging with flying bars and safety chains"),
     UNIPOLE("Unipole / Billboard", "Freestanding steel pole structure exposed to wind load"),
     FLOOR_STACK("Floor Stack", "Ground-supported base frame with rear ballast or bracing"),

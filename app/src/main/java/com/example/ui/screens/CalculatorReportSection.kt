@@ -117,17 +117,18 @@ fun CalculatorReportSection(
             }
         }
 
-        // 2. RECOMMENDED CABINET
+        // 2. RECOMMENDED CABINET / MAGNETIC MS FRAME
         EngineeringCard {
+            val isMag = report.cabinet.isMagneticFrame
             SectionHeader(
                 icon = Icons.Rounded.ViewInAr,
-                title = "Recommended Cabinet",
+                title = if (isMag) "Magnetic MS Frame (Cabinetless)" else "Recommended Cabinet",
                 subtitle = report.cabinet.recommended.ipRating,
                 trailing = {
                     StatusBadge(
-                        text = "${report.cabinet.totalCabinets} PCS",
-                        color = MaterialTheme.colorScheme.primary,
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        text = if (isMag) "0 CAB • MAG" else "${report.cabinet.totalCabinets} PCS",
+                        color = if (isMag) MaterialTheme.semantic.success else MaterialTheme.colorScheme.primary,
+                        containerColor = if (isMag) MaterialTheme.semantic.success.copy(alpha = 0.14f) else MaterialTheme.colorScheme.primaryContainer,
                     )
                 },
             )
@@ -142,12 +143,22 @@ fun CalculatorReportSection(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            SpecRow("Material", report.cabinet.recommended.material, useMono = false)
-            SpecRow("Cabinet Matrix", "${report.cabinet.cabinetCols} × ${report.cabinet.cabinetRows} = ${report.cabinet.totalCabinets} cabinets")
-            SpecRow("Modules per Cabinet", "${report.cabinet.modulesPerCabinetW} × ${report.cabinet.modulesPerCabinetH} pcs")
-            SpecRow("Service Access", report.cabinet.recommended.serviceAccess, useMono = false)
-            SpecRow("Unit Size / Weight", "${report.cabinet.recommended.widthMm}×${report.cabinet.recommended.heightMm}×${report.cabinet.recommended.depthMm}mm • ${report.cabinet.recommended.weightKg}kg")
-            SpecRow("Alternative Option", report.cabinet.alternative.name, useMono = false)
+            if (isMag) {
+                SpecRow("Mount Method", "Modules stick by magnets on MS frame", useMono = false)
+                SpecRow("Module Matrix", "${report.modulesCols} × ${report.modulesRows} = ${report.totalModules} modules")
+                SpecRow("Neodymium Magnets", "${report.cabinet.magneticPillarsCount} pcs (4 per module)")
+                SpecRow("RX Control Zones", "${report.cabinet.controlZonesCount} zones")
+                SpecRow("Frame Depth", "~${report.cabinet.recommended.depthMm} mm slim profile")
+                SpecRow("Service Access", report.cabinet.recommended.serviceAccess, useMono = false)
+                SpecRow("Cabinet Alternative", report.cabinet.alternative.name, useMono = false)
+            } else {
+                SpecRow("Material", report.cabinet.recommended.material, useMono = false)
+                SpecRow("Cabinet Matrix", "${report.cabinet.cabinetCols} × ${report.cabinet.cabinetRows} = ${report.cabinet.totalCabinets} cabinets")
+                SpecRow("Modules per Cabinet", "${report.cabinet.modulesPerCabinetW} × ${report.cabinet.modulesPerCabinetH} pcs")
+                SpecRow("Service Access", report.cabinet.recommended.serviceAccess, useMono = false)
+                SpecRow("Unit Size / Weight", "${report.cabinet.recommended.widthMm}×${report.cabinet.recommended.heightMm}×${report.cabinet.recommended.depthMm}mm • ${report.cabinet.recommended.weightKg}kg")
+                SpecRow("Alternative Option", report.cabinet.alternative.name, useMono = false)
+            }
         }
 
         // 3. WIRE & DATA CABLE SIZING

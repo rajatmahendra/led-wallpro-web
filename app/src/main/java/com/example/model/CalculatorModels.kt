@@ -90,6 +90,9 @@ data class CabinetRecommendation(
     val modulesPerCabinetH: Int,
     val estimatedCabinetAreaCoveragePct: Int,
     val rationale: String,
+    val isMagneticFrame: Boolean = false,
+    val magneticPillarsCount: Int = 0,
+    val controlZonesCount: Int = 0,
 )
 
 data class WireSizingReport(

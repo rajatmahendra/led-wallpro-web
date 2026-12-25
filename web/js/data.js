@@ -20,6 +20,7 @@ export const AC_SUPPLIES = {
 
 export const MOUNTING_TYPES = [
   { key: 'WALL_MOUNT', label: 'Wall Mount' },
+  { key: 'MAGNETIC_FRAME', label: 'Magnetic (MS Frame)' },
   { key: 'GROUND_STACK', label: 'Ground Stack' },
   { key: 'TRUSS_HANGING', label: 'Truss / Hanging' },
   { key: 'UNIPOLE', label: 'Unipole / Billboard' },
@@ -85,6 +86,8 @@ export const CABINETS = [
   { id: 'cab_out_mag_960x960', name: 'Outdoor Magnesium Alloy 960×960mm', mat: 'Die-Cast Mag-Al Alloy', w: 960, h: 960, d: 98, kg: 26.5, ip: 'IP65 Front / IP65 Rear', env: 'OUTDOOR', rental: false },
   { id: 'cab_out_ms_960x960', name: 'Outdoor MS Waterproof 960×960mm', mat: 'Galvanized MS Steel', w: 960, h: 960, d: 135, kg: 42.0, ip: 'IP65 Front / IP54 Rear', env: 'OUTDOOR', rental: false },
   { id: 'cab_out_ms_1024x768', name: 'Outdoor MS Billboard 1024×768mm', mat: 'Hot-Dip Galv MS', w: 1024, h: 768, d: 150, kg: 44.0, ip: 'IP65', env: 'OUTDOOR', rental: false },
+  { id: 'cab_mag_ms_in', name: 'Frameless Magnetic MS Grid (Indoor)', mat: 'No Cabinet • Painted MS Tube Grid', w: 960, h: 480, d: 62, kg: 0.0, ip: 'IP30 Front-Service', env: 'INDOOR', rental: false },
+  { id: 'cab_mag_ms_out', name: 'Frameless Magnetic MS Grid (Outdoor)', mat: 'No Cabinet • Epoxy/HDG MS Tube + Rear Canopy', w: 960, h: 480, d: 95, kg: 0.0, ip: 'IP65 Front + Canopy', env: 'OUTDOOR', rental: false },
 ];
 
 export const SMPS_UNITS = [
@@ -223,6 +226,18 @@ export const INSTALL_GUIDE_SECTIONS = [
       'Inspect solid Red, Green, Blue, White, Black, and 10% Gray patterns at 1m and 5m for dead dots or color shift.',
       'Program auto-brightness sensor curve (Day: 85–100%, Dusk: 45%, Night: 12–20% saves ~65% power and avoids glare).',
       'Run 24 hr (indoor) / 48 hr (outdoor) burn-in + IR lug check (< 65°C). Archive .rcfgx, breaker schedule & spare bin stamp on USB.',
+    ],
+  },
+  {
+    id: 'magnetic_ms',
+    title: '5. Magnetic Direct-Mount (MS Frame, No Cabinet)',
+    env: 'Indoor / Outdoor',
+    items: [
+      'Use ONLY ferromagnetic Mild Steel (MS) hollow square tubes — magnets do NOT stick to Aluminum or SS304/316 without welded MS flat strips.',
+      'Space horizontal MS rails accurately to match module height (e.g. 160 mm / 250 mm) so all 4 corner magnets sit completely flat on steel.',
+      'Indoor: 25×25×1.6 mm MS tube with laser flatness ≤ ±1.0 mm, red-oxide primer + matte black enamel, slim 5V SMPS behind rail bays.',
+      'Outdoor: 40×40×2.0 mm epoxy-coated / HDG MS frame, IP65 front+rear potted modules, rear waterproof canopy, drip loops & SS304 safety tether wires on every module.',
+      'Always use M4/M6 neodymium high-pull magnetic feet (never cheap ferrite) and a vacuum suction tool for front-service removal without bending LED pins.',
     ],
   },
 ];

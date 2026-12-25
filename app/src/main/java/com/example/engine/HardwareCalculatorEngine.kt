@@ -145,9 +145,17 @@ object HardwareCalculatorEngine {
             pitchSpec = pitchSpec,
         )
 
+        val isMagneticFrame = cabinetRec.isMagneticFrame
+        val controlZones = if (isMagneticFrame) max(1, cabinetRec.controlZonesCount) else cabinetRec.totalCabinets
+
         // Weight & Wind Load (IS 875 Part 3 / dynamic pressure q = 0.613 * v^2)
-        val totalWeightKg = (cabinetRec.totalCabinets * cabinetRec.recommended.weightKg)
-            .coerceAtLeast(areaSqM * (pitchSpec?.panelWeightKgPerSqM ?: 28.0))
+        val totalWeightKg = if (isMagneticFrame) {
+            (totalModules * if (input.environment == WallEnvironment.OUTDOOR) 0.62 else 0.42)
+                .coerceAtLeast(areaSqM * if (input.environment == WallEnvironment.OUTDOOR) 24.0 else 16.0)
+        } else {
+            (cabinetRec.totalCabinets * cabinetRec.recommended.weightKg)
+                .coerceAtLeast(areaSqM * (pitchSpec?.panelWeightKgPerSqM ?: 28.0))
+        }
         val totalWeightLbs = totalWeightKg * 2.20462
 
         val windSpeedKmh = when {
@@ -159,6 +167,21 @@ object HardwareCalculatorEngine {
         val windSpeedMs = windSpeedKmh / 3.6
         val windPressureNm2 = if (windSpeedKmh > 0) 0.613 * windSpeedMs * windSpeedMs else 0.0
         val windForceKn = if (windPressureNm2 > 0.0) (areaSqM * windPressureNm2 * 1.3) / 1000.0 else 0.0
+
+        // Magnetic MS Frame Safety Warnings
+        if (isMagneticFrame) {
+            if (input.environment == WallEnvironment.OUTDOOR) {
+                warnings += "Outdoor Magnetic MS Frame Safety: Attach SS304 steel safety tether wires on EVERY module, use IP65 front/rear potted modules, and enclose rear SMPS/RX bays with a waterproof ventilated canopy."
+                if (input.isCoastalOrHighWind || windSpeedKmh >= 150) {
+                    warnings += "High Wind / Coastal Warning: Magnetic suction alone can dislodge panels in 150 km/h gusts. Use M6 high-pull neodymium magnets + safety screws, or switch to bolted IP65 cabinets."
+                }
+                if (input.isMonsoonExposure) {
+                    warnings += "Outdoor Magnetic Rust Control: Coat welded MS tube joints with zinc-chromate primer + 2-coat epoxy PU so rust does not weaken magnetic grip."
+                }
+            } else if ((pitchSpec?.pitchMm ?: 4.0) <= 1.53) {
+                warnings += "Fine-Pitch Magnetic Alignment: Keep MS hollow-tube frame laser-flat within ±0.8 mm and use a vacuum suction tool only to avoid module seams or crushed SMD beads."
+            }
+        }
 
         // Environmental / Coastal / Monsoon Warnings
         val safeHumidity = sanitizeInt(input.humidityPercent, 10, 100)
@@ -200,10 +223,11 @@ object HardwareCalculatorEngine {
         } else 1.0
         val effectiveSmpsWatts = max(10.0, smpsUnitWatts * SAFE_SMPS_LOAD_FACTOR * thermalFactor)
         val modulesPerSmpsMax = max(1, (effectiveSmpsWatts / modPowerW).toInt())
-        val smpsCountRequired = max(
-            cabinetRec.totalCabinets,
-            ceil(totalModules.toDouble() / modulesPerSmpsMax).toInt(),
-        )
+        val smpsCountRequired = if (isMagneticFrame) {
+            max(1, ceil(totalModules.toDouble() / modulesPerSmpsMax).toInt())
+        } else {
+            max(cabinetRec.totalCabinets, ceil(totalModules.toDouble() / modulesPerSmpsMax).toInt())
+        }
         val autoSmpsSpare = max(1, ceil(smpsCountRequired * if (input.environment == WallEnvironment.OUTDOOR) 0.08 else 0.05).toInt())
 
         val smpsDeratingNote = if (safeAmbient > 40) {
@@ -213,7 +237,11 @@ object HardwareCalculatorEngine {
         }
 
         val dcPeakWatts = totalModules * modPowerW
-        val overheadWatts = cabinetRec.totalCabinets * if (input.environment == WallEnvironment.OUTDOOR) 28.0 else 15.0
+        val overheadWatts = if (isMagneticFrame) {
+            controlZones * if (input.environment == WallEnvironment.OUTDOOR) 22.0 else 12.0
+        } else {
+            cabinetRec.totalCabinets * if (input.environment == WallEnvironment.OUTDOOR) 28.0 else 15.0
+        }
         val peakAcWatts = (dcPeakWatts / smpsEfficiency) + overheadWatts
         val peakAcKw = peakAcWatts / 1000.0
         val contentFactor = if (input.environment == WallEnvironment.OUTDOOR) 0.40 else 0.35
@@ -326,12 +354,17 @@ object HardwareCalculatorEngine {
         val envBoost = if (input.environment == WallEnvironment.OUTDOOR) 1.25 else 1.0
         val defaultModSpares = max(2, ceil(totalModules * preset.modulePct * envBoost).toInt())
         val defaultSmpsSpares = max(1, ceil(smpsCountRequired * preset.smpsPct * envBoost).toInt())
-        val defaultRxSpares = max(1, ceil(cabinetRec.totalCabinets * preset.rxPct * envBoost).toInt())
+        val defaultRxSpares = max(1, ceil(controlZones * preset.rxPct * envBoost).toInt())
         val defaultHub75Spares = max(4, ceil(totalModules * 0.06).toInt())
         val defaultCat6Spares = max(2, wiring.ethernetPortsPrimary + 1)
-        val defaultFastenerKits = max(1, ceil(cabinetRec.totalCabinets / 12.0).toInt())
+        val defaultFastenerKits = max(1, ceil(if (isMagneticFrame) totalModules / 24.0 else cabinetRec.totalCabinets / 12.0).toInt())
 
         val useManual = sparesOverride?.useManualCounts == true
+        val scaleTarget = if (isMagneticFrame) {
+            "cabinetless magnetic MS frame ($totalModules modules)"
+        } else {
+            "${cabinetRec.totalCabinets} cabinets"
+        }
         val spares = SparePartsRecommendation(
             spareModules = if (useManual) sparesOverride!!.spareModules.coerceAtLeast(0) else defaultModSpares,
             spareSmps = if (useManual) sparesOverride!!.spareSmps.coerceAtLeast(0) else defaultSmpsSpares,
@@ -340,12 +373,14 @@ object HardwareCalculatorEngine {
             spareCat6Cables = if (useManual) sparesOverride!!.spareCat6Cables.coerceAtLeast(0) else defaultCat6Spares,
             spareFastenerKits = if (useManual) sparesOverride!!.spareFastenerKits.coerceAtLeast(0) else defaultFastenerKits,
             moduleBinNote = "Order from SAME factory LED bin/batch code (${pitchSpec?.code ?: "Custom"}) to avoid color patchiness.",
-            spareFastenerKitNote = if (input.environment == WallEnvironment.OUTDOOR) {
+            spareFastenerKitNote = if (isMagneticFrame) {
+                "Spare M4/M6 neodymium magnetic feet, vacuum suction tool, SS304 safety tethers & 5V jumpers"
+            } else if (input.environment == WallEnvironment.OUTDOOR) {
                 "SS304/316 bolts, rubber IP65 O-rings, neutral-cure UV silicone & dielectric grease"
             } else {
                 "SS304 M6 bolts, magnetic studs, spare 5V DC terminal jumpers & washers"
             },
-            environmentScaleNote = "${preset.label} preset scaled for ${cabinetRec.totalCabinets} cabinets (${input.environment.label}${if (input.isCoastalOrHighWind) ", coastal" else ""}${if (input.isMonsoonExposure && input.environment == WallEnvironment.OUTDOOR) ", monsoon" else ""})",
+            environmentScaleNote = "${preset.label} preset scaled for $scaleTarget (${input.environment.label}${if (input.isCoastalOrHighWind) ", coastal" else ""}${if (input.isMonsoonExposure && input.environment == WallEnvironment.OUTDOOR) ", monsoon" else ""})",
         )
 
         if (input.mountingType == MountingType.UNIPOLE && input.environment == WallEnvironment.OUTDOOR && areaSqM > 15.0) {
@@ -416,6 +451,44 @@ object HardwareCalculatorEngine {
         val recommended: CabinetSpec
         val alternative: CabinetSpec
         val rationale: String
+
+        if (input.mountingType == MountingType.MAGNETIC_FRAME) {
+            val magSpec = if (input.environment == WallEnvironment.OUTDOOR) {
+                HardwareCoreEngine.getCabinetById("cab_mag_ms_out")!!
+            } else {
+                HardwareCoreEngine.getCabinetById("cab_mag_ms_in")!!
+            }
+            val altCab = if (input.environment == WallEnvironment.OUTDOOR) {
+                HardwareCoreEngine.getCabinetById("cab_out_mag_960x960")!!
+            } else {
+                HardwareCoreEngine.getCabinetById("cab_diecast_640x480")!!
+            }
+            val modsPerCabW = max(1, (magSpec.widthMm.toDouble() / max(1.0, modW)).roundToInt())
+            val modsPerCabH = max(1, (magSpec.heightMm.toDouble() / max(1.0, modH)).roundToInt())
+            val cabCols = max(1, ceil(modulesCols.toDouble() / modsPerCabW).toInt())
+            val cabRows = max(1, ceil(modulesRows.toDouble() / modsPerCabH).toInt())
+            val totalMods = modulesCols * modulesRows
+            val zones = max(1, ceil(totalMods / if (input.environment == WallEnvironment.OUTDOOR) 6.0 else 8.0).toInt())
+            val rat = if (input.environment == WallEnvironment.OUTDOOR) {
+                "Cabinetless outdoor magnetic mount: IP65 modules stick directly on 40×40mm epoxy/HDG MS tube rails with M6 neodymium magnets, SS304 safety tethers & rear waterproof canopy."
+            } else {
+                "Cabinetless indoor magnetic mount: modules stick directly on flat 25×25mm painted MS tube rails via neodymium magnets (~62mm ultra-slim depth, vacuum suction front service)."
+            }
+            return CabinetRecommendation(
+                recommended = magSpec,
+                alternative = altCab,
+                cabinetCols = cabCols,
+                cabinetRows = cabRows,
+                totalCabinets = 0,
+                modulesPerCabinetW = modsPerCabW,
+                modulesPerCabinetH = modsPerCabH,
+                estimatedCabinetAreaCoveragePct = 100,
+                rationale = rat,
+                isMagneticFrame = true,
+                magneticPillarsCount = totalMods * 4,
+                controlZonesCount = zones,
+            )
+        }
 
         if (input.environment == WallEnvironment.INDOOR) {
             when {
@@ -585,7 +658,9 @@ object HardwareCalculatorEngine {
     ): StructureRecommendation {
         val metals = HardwareCoreEngine.structuralMetals
 
+        val isMag = input.mountingType == MountingType.MAGNETIC_FRAME
         val recommendedId = when {
+            isMag -> if (input.environment == WallEnvironment.OUTDOOR) "metal_hdg_ms" else "metal_ms_painted"
             input.mountingType == MountingType.TRUSS_HANGING -> "metal_al6061"
             input.environment == WallEnvironment.INDOOR && totalWeightKg < 280.0 -> "metal_al6063"
             input.environment == WallEnvironment.OUTDOOR && input.isCoastalOrHighWind -> "metal_al6061"
@@ -599,6 +674,8 @@ object HardwareCalculatorEngine {
         val isManualOverride = overrideMetal != null && overrideMetal.id != recommendedId
 
         val frameProfile = when {
+            isMag && input.environment == WallEnvironment.OUTDOOR -> "40×40×2.0mm Epoxy/HDG MS Tube Grid + Rear Waterproof Canopy"
+            isMag -> "25×25×1.6mm Painted MS Hollow Tube Grid (Laser Flat ±1.0mm)"
             primaryId == "metal_ss304" -> "SS304 / SS316 Fabricated Sub-Frame & Anchor Brackets"
             input.mountingType == MountingType.UNIPOLE && !isManualOverride -> "75×75×4mm HDG MS SHS sub-frame + ISMB wind bracing"
             input.mountingType == MountingType.TRUSS_HANGING && !isManualOverride -> "290×290mm / 400×400mm Al 6061-T6 Box Truss + steel safety slings"
@@ -614,7 +691,10 @@ object HardwareCalculatorEngine {
             else -> areaSqM * 24.5
         }
 
-        val fastenerSpec = if (input.environment == WallEnvironment.OUTDOOR) {
+        val fastenerSpec = if (isMag) {
+            if (input.environment == WallEnvironment.OUTDOOR) "M6 Neodymium Magnetic Feet (4/mod) + SS304 Safety Tethers"
+            else "M4/M6 Neodymium Magnetic Feet (4/mod) + Wall Anchors"
+        } else if (input.environment == WallEnvironment.OUTDOOR) {
             if (input.isCoastalOrHighWind) "SS316 Marine-Grade M10/M12 Wedge Anchors + Lock Nuts"
             else "SS304 M10/M12 Expansion Bolts & Spring Washers"
         } else {
@@ -629,7 +709,16 @@ object HardwareCalculatorEngine {
         }
 
         val rationale = if (isManualOverride) {
-            "Selected manually (${primary.shortName}) without changing quote price. Auto-recommended option: ${metals.first { it.id == recommendedId }.shortName}."
+            val magNote = if (isMag && primaryId in listOf("metal_al6061", "metal_al6063", "metal_ss304")) {
+                " Note: Magnets do NOT stick directly to ${primary.shortName} — weld/rivet ferrous MS strips behind module rows."
+            } else ""
+            "Selected manually (${primary.shortName}) without changing quote price.$magNote Auto-recommended option: ${metals.first { it.id == recommendedId }.shortName}."
+        } else if (isMag) {
+            if (input.environment == WallEnvironment.OUTDOOR) {
+                "Galvanized / epoxy-coated MS tube frame provides strong direct magnetic hold with outdoor rust protection."
+            } else {
+                "Painted Mild Steel (MS) hollow tube grid is ideal for cabinetless magnetic LED walls — strong magnetic grip at lowest cost."
+            }
         } else when (primaryId) {
             "metal_al6061" -> if (input.mountingType == MountingType.TRUSS_HANGING) {
                 "Aluminum Alloy 6061-T6 is mandatory for overhead rigging — ~65% lighter than MS steel with high fatigue strength."
@@ -642,7 +731,14 @@ object HardwareCalculatorEngine {
         }
 
         val comparisonRows = metals.map { metal ->
-            val score = when (metal.id) {
+            val score = if (isMag) {
+                when (metal.id) {
+                    "metal_ms_painted" -> if (input.environment == WallEnvironment.INDOOR) 98 else 74
+                    "metal_hdg_ms" -> if (input.environment == WallEnvironment.OUTDOOR) 97 else 86
+                    "metal_ss304" -> if (input.isCoastalOrHighWind) 84 else 72
+                    else -> 38
+                }
+            } else when (metal.id) {
                 "metal_al6061" -> when {
                     input.mountingType == MountingType.TRUSS_HANGING -> 98
                     input.isCoastalOrHighWind -> 95
@@ -670,7 +766,14 @@ object HardwareCalculatorEngine {
                 }
                 else -> if (input.isCoastalOrHighWind) 96 else 88 // SS304/316 fasteners
             }
-            val verdict = when (metal.id) {
+            val verdict = if (isMag) {
+                when (metal.id) {
+                    "metal_ms_painted" -> if (input.environment == WallEnvironment.INDOOR) "Best magnetic direct-mount hold & lowest cost" else "Good hold — needs epoxy anti-rust paint"
+                    "metal_hdg_ms" -> if (input.environment == WallEnvironment.OUTDOOR) "Best outdoor MS magnetic grid (rust-resistant)" else "Heavy-duty galvanized magnetic frame"
+                    "metal_ss304" -> "For anchors/bolts/safety tethers (weak magnet hold)"
+                    else -> "Non-magnetic — needs MS flat strips for magnets"
+                }
+            } else when (metal.id) {
                 "metal_ss304" -> if (input.isCoastalOrHighWind) "Mandatory SS316 marine fasteners & anchors" else "Mandatory SS304 bolts, washers & anchors"
                 primaryId -> "Best overall structural choice for this build"
                 "metal_al6061" -> if (input.mountingType == MountingType.UNIPOLE) "Superior rust resistance, higher cost" else "Premium lightweight alternative"
