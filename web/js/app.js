@@ -45,6 +45,11 @@ import {
   signUpWithEmail,
   updateWhiteLabelProfile,
 } from './auth.js';
+import {
+  getLockedWatermarkPageDataUrl,
+  LOCKED_CMS_WATERMARK,
+  renderFlattenedQuotePdfBlob,
+} from './pdf-export.js';
 
 const STORAGE_KEY = 'led_wallpro_pwa_v1';
 
@@ -265,7 +270,7 @@ function syncEntitlementDebugObject() {
     error: d.profileError || d.getUserError || d.getSessionError || null,
     lastEvent: d.lastEvent,
     lastCheckedAt: d.lastCheckedAt,
-    swCache: 'led-wallpro-v10',
+    swCache: 'led-wallpro-v11',
   };
 }
 
@@ -1855,8 +1860,14 @@ function renderPrintQuote(r, q) {
   const logoSrc = eff.logoSrc;
   const dateStr = new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
   const gstLine = eff.gstin ? ` • GSTIN: ${esc(eff.gstin)}` : '';
+  const watermarkUrl = getLockedWatermarkPageDataUrl();
+  const wmOverlayHtml = watermarkUrl
+    ? `<img class="pq-watermark-overlay" src="${watermarkUrl}" alt="" aria-hidden="true" />`
+    : '';
+  const lockedAttributionHtml = `<div style="font-size:7.6px;color:#475569;margin-top:2px;">Generated via ${esc(LOCKED_CMS_WATERMARK.companyTitle)} • ${esc(LOCKED_CMS_WATERMARK.gstin)} • ${esc(LOCKED_CMS_WATERMARK.website)}</div>`;
 
   sheet.innerHTML = `
+    <div class="pq-page">
     <div class="pq-header">
       <div class="pq-brand">
         <img src="${esc(logoSrc)}" alt="Logo" />
@@ -1973,6 +1984,7 @@ function renderPrintQuote(r, q) {
         <div>Quote valid ${state.pricing.validityDays} days • ${esc(state.brand.gstNote)}</div>
         <div style="font-size:8.5px;">${esc(brandName)}${gstLine} • ${esc(state.brand.phone)} • ${esc(state.brand.website)}</div>
         ${state.brand.address ? `<div style="font-size:8px;color:#64748B;">${esc(state.brand.address)}</div>` : ''}
+        ${lockedAttributionHtml}
         <div class="pq-disclaimer">${esc(r.disclaimer)}</div>
         <div style="margin-top:12px;">Authorized Signatory: _______________________________</div>
       </div>
@@ -1983,11 +1995,13 @@ function renderPrintQuote(r, q) {
         </div>
       ` : ''}
     </div>
-    ${state.pricing.include3dViews ? buildPrint3DPageHtml(r, brandName, logoSrc, gstLine) : ''}
+    ${wmOverlayHtml}
+    </div>
+    ${state.pricing.include3dViews ? buildPrint3DPageHtml(r, brandName, logoSrc, gstLine, wmOverlayHtml, lockedAttributionHtml) : ''}
   `;
 }
 
-function buildPrint3DPageHtml(r, brandName, logoSrc, gstLine) {
+function buildPrint3DPageHtml(r, brandName, logoSrc, gstLine, wmOverlayHtml = '', lockedAttributionHtml = '') {
   const angles = [
     { title: 'ISO FRONT VIEW', sub: '3/4 Perspective • Full Wall', yaw: -32, pitch: 16, zoom: 1.0 },
     { title: 'FRONT ELEVATION', sub: 'Display Matrix & Cabinet Grid', yaw: 0, pitch: 0, zoom: 1.05 },
@@ -2006,7 +2020,7 @@ function buildPrint3DPageHtml(r, brandName, logoSrc, gstLine) {
   }).join('');
 
   return `
-    <div class="pq-page-break">
+    <div class="pq-page pq-page-break">
       <div class="pq-header">
         <div class="pq-brand">
           <img src="${esc(logoSrc)}" alt="Logo" />
@@ -2022,10 +2036,11 @@ function buildPrint3DPageHtml(r, brandName, logoSrc, gstLine) {
       </div>
       <div class="pq-3d-grid">${cards}</div>
       <div class="pq-box">
-        <h3>3D Configuration Notes</h3>
+        <h3>3D Configuration &amp; BOM Notes</h3>
         <div class="pq-rows">
           <div class="pq-row"><span>Display &amp; Pitch</span><strong>${r.env} • ${esc(r.pitchLabel)} (${r.totalResW}×${r.totalResH} px)</strong></div>
           <div class="pq-row"><span>${r.isMagneticFrame ? 'Magnetic Mount' : 'Cabinet Array'}</span><strong>${r.isMagneticFrame ? `0 Cabinets • ${r.totalModules} mods (${r.magneticPillars}× magnets)` : `${r.cabinet.totalCabinets}× ${esc(r.cabinet.spec.name)} (${r.cabinet.cabCols}×${r.cabinet.cabRows})`}</strong></div>
+          ${r.projectSolution ? `<div class="pq-row"><span>Controller / RX</span><strong>${r.projectSolution.controllerQty > 1 ? `${r.projectSolution.controllerQty}× ` : ''}${esc(r.projectSolution.controller.brand)} ${esc(r.projectSolution.controller.model)} • ${r.projectSolution.rxCardCount}× ${esc(r.projectSolution.rxCard.model)}</strong></div>` : ''}
           <div class="pq-row"><span>Structure Metal</span><strong>${esc(r.primaryMetal.shortName)} • ${esc(r.fastenerSpec)}</strong></div>
           <div class="pq-row"><span>Estimated Total Weight</span><strong>${f0(r.totalWeightKg)} kg</strong></div>
         </div>
@@ -2035,8 +2050,10 @@ function buildPrint3DPageHtml(r, brandName, logoSrc, gstLine) {
           <div class="pq-disclaimer">${esc(r.disclaimer)}</div>
           <div>3D renders are indicative for client visualization; final bezel, cable routing &amp; brackets follow approved shop drawings.</div>
           <div style="font-size:8.5px;margin-top:4px;">${esc(brandName)}${gstLine} • ${esc(state.brand.phone)} • ${esc(state.brand.website)}</div>
+          ${lockedAttributionHtml}
         </div>
       </div>
+      ${wmOverlayHtml}
     </div>
   `;
 }
@@ -2145,13 +2162,13 @@ function syncInclude3dUI() {
   const modalPrintBtn = document.getElementById('exp-print-pdf');
   if (modalPrintBtn) {
     modalPrintBtn.textContent = on
-      ? '🖨️ Print / Save as 2-Page PDF (w/ 3D)'
-      : '🖨️ Print / Save as 1-Page PDF';
+      ? '📄 Download 2-Page PDF (w/ 3D & Watermark)'
+      : '📄 Download 1-Page PDF (Watermarked)';
   }
 
   const tab3dPrintBtn = document.getElementById('btn-3d-export-pdf');
   if (tab3dPrintBtn) {
-    tab3dPrintBtn.textContent = on ? '🖨️ Export 2-Page PDF (w/ 3D)' : '🖨️ Export PDF Quote';
+    tab3dPrintBtn.textContent = on ? '📄 Export 2-Page PDF (w/ 3D)' : '📄 Export PDF Quote';
   }
 }
 
@@ -2184,7 +2201,41 @@ function closeExportModal() {
   document.getElementById('export-modal')?.classList.add('hidden');
 }
 
-function exportQuotePdf() {
+async function exportQuotePdf() {
+  if (!getEnt().isPro) {
+    openUpgradeModal('Export Quote & PDF');
+    return;
+  }
+  closeExportModal();
+  const r = calculateWall(state.input, state.spares);
+  const q = calculateQuote(r, state.pricing);
+  renderPrintQuote(r, q);
+  showToast('Generating watermarked flattened PDF…');
+  try {
+    const effBrand = getEffectiveBrand();
+    const logoSrc = effBrand.logoSrc && effBrand.logoSrc.startsWith('data:image/')
+      ? effBrand.logoSrc
+      : await resolveLogoDataUrl();
+    const pdfBlob = await renderFlattenedQuotePdfBlob({
+      report: r,
+      quote: q,
+      effBrand,
+      state,
+      logoSrc,
+      renderSnapshotFn: renderSnapshotDataUrl,
+    });
+    const modeTag = state.pricing.isInternalView ? 'Internal' : 'Client';
+    const pageTag = state.pricing.include3dViews ? '2P' : '1P';
+    const fname = `${safeFilenamePart(state.pricing.quoteRef)}_${modeTag}_${pageTag}_Quote.pdf`;
+    triggerFileDownload(pdfBlob, fname, 'application/pdf');
+    showToast(`Downloaded ${fname}`);
+  } catch (err) {
+    console.warn('[PDF Export] Falling back to browser print preview:', err);
+    setTimeout(() => window.print(), 80);
+  }
+}
+
+function openBrowserPrintPreview() {
   if (!getEnt().isPro) {
     openUpgradeModal('Export Quote & PDF');
     return;
@@ -2249,6 +2300,8 @@ async function exportQuoteHtml() {
     .pq-footer { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 14px; padding-top: 8px; border-top: 1px solid #CBD5E1; font-size: 9.5px; color: #475569; }
     .pq-disclaimer { color: #B45309; font-weight: 700; margin: 4px 0; }
     .pq-qr { text-align: center; padding: 6px; border: 1px solid #CBD5E1; border-radius: 6px; background: #F8FAFC; }
+    .pq-page { position: relative; overflow: hidden; background: #ffffff; }
+    .pq-watermark-overlay { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; z-index: 50; }
     .pq-page-break { page-break-before: always; break-before: page; margin-top: 22px; padding-top: 16px; border-top: 2px dashed #CBD5E1; }
     .pq-3d-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0; }
     .pq-3d-card { border: 1px solid #CBD5E1; border-radius: 8px; overflow: hidden; background: #fff; break-inside: avoid; }
@@ -2817,6 +2870,7 @@ function init() {
     showToast(e.target.checked ? 'Page 2 (3D Views) enabled for PDF quote' : 'Page 2 (3D Views) turned off');
   });
   document.getElementById('exp-print-pdf')?.addEventListener('click', exportQuotePdf);
+  document.getElementById('exp-browser-print')?.addEventListener('click', openBrowserPrintPreview);
   document.getElementById('exp-download-html')?.addEventListener('click', exportQuoteHtml);
   document.getElementById('exp-copy-wa')?.addEventListener('click', () => { copyWhatsAppQuote(); closeExportModal(); });
   document.getElementById('exp-download-txt')?.addEventListener('click', () => { exportSpecSheetTxt(); closeExportModal(); });

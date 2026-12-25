@@ -209,7 +209,108 @@ object QuoteAndPdfEngine {
     }
 
     /**
-     * Generates a crisp, single-page A4 printable PDF quotation (595 × 842 pt).
+     * Mandatory, immutable watermark identity for Connect Media Solutions.
+     * Deliberately decoupled from editable BrandProfile / white-label fields.
+     */
+    private object LockedCmsWatermark {
+        const val COMPANY = "CONNECT MEDIA SOLUTIONS"
+        const val GSTIN = "GSTIN: 09AOXPR4212G1ZI"
+        const val ADDRESS = "CK 15/13, Sudiya, Varanasi, UP — 221001"
+        const val CONTACT = "+91 8299883006 • info@connectmediasolutions.in"
+        const val WEBSITE = "connectmediasolutions.in"
+        const val ANGLE_DEG = -28f
+    }
+
+    /**
+     * Draws a high-DPI tiled diagonal (-28 deg) dual-tone watermark across the full page.
+     * Light + dark subtle passes ensure legibility on both light cards and dark header/3D regions.
+     */
+    private fun drawLockedWatermarkOverlay(canvas: Canvas, pageW: Float, pageH: Float) {
+        val saveCount = canvas.save()
+        canvas.clipRect(0f, 0f, pageW, pageH)
+
+        // Subtle dual-tone paints so watermark stays readable on both white cards & dark 3D/header areas
+        val titleDark = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(24, 15, 23, 42)
+            textSize = 11.2f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+            letterSpacing = 0.06f
+        }
+        val titleLight = Paint(titleDark).apply {
+            color = Color.argb(30, 255, 255, 255)
+        }
+        val lineDark = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(22, 15, 23, 42)
+            textSize = 6.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val lineLight = Paint(lineDark).apply {
+            color = Color.argb(28, 255, 255, 255)
+        }
+        val subDark = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(20, 15, 23, 42)
+            textSize = 5.9f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            textAlign = Paint.Align.CENTER
+        }
+        val subLight = Paint(subDark).apply {
+            color = Color.argb(26, 255, 255, 255)
+        }
+        val borderDark = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Color.argb(14, 15, 23, 42)
+            strokeWidth = 0.7f
+        }
+        val borderLight = Paint(borderDark).apply {
+            color = Color.argb(18, 255, 255, 255)
+        }
+
+        // Rotate around page center so every corner stays covered by the diagonal grid
+        canvas.translate(pageW * 0.5f, pageH * 0.5f)
+        canvas.rotate(LockedCmsWatermark.ANGLE_DEG)
+
+        val tileW = 248f
+        val tileH = 126f
+        val halfSpan = 820f
+        var rowIdx = 0
+        var cy = -halfSpan
+        while (cy <= halfSpan) {
+            val rowOffset = if (rowIdx % 2 == 0) 0f else tileW * 0.5f
+            var cx = -halfSpan - tileW * 0.5f + rowOffset
+            while (cx <= halfSpan + tileW * 0.5f) {
+                val frame = RectF(cx - 102f, cy - 28f, cx + 102f, cy + 31f)
+                val lightFrame = RectF(frame.left + 0.8f, frame.top + 0.8f, frame.right + 0.8f, frame.bottom + 0.8f)
+                canvas.drawRoundRect(lightFrame, 5f, 5f, borderLight)
+                canvas.drawRoundRect(frame, 5f, 5f, borderDark)
+
+                // Light halo pass (slightly offset) for dark headers & 3D renders
+                canvas.drawText(LockedCmsWatermark.COMPANY, cx + 0.8f, cy - 11.2f, titleLight)
+                canvas.drawText(LockedCmsWatermark.GSTIN, cx + 0.8f, cy - 0.8f, lineLight)
+                canvas.drawText(LockedCmsWatermark.ADDRESS, cx + 0.8f, cy + 8.6f, subLight)
+                canvas.drawText(LockedCmsWatermark.CONTACT, cx + 0.8f, cy + 17.4f, subLight)
+                canvas.drawText(LockedCmsWatermark.WEBSITE, cx + 0.8f, cy + 25.8f, lineLight)
+
+                // Dark slate pass for crisp subtle contrast on white/light cards
+                canvas.drawText(LockedCmsWatermark.COMPANY, cx, cy - 12f, titleDark)
+                canvas.drawText(LockedCmsWatermark.GSTIN, cx, cy - 1.6f, lineDark)
+                canvas.drawText(LockedCmsWatermark.ADDRESS, cx, cy + 7.8f, subDark)
+                canvas.drawText(LockedCmsWatermark.CONTACT, cx, cy + 16.6f, subDark)
+                canvas.drawText(LockedCmsWatermark.WEBSITE, cx, cy + 25f, lineDark)
+
+                cx += tileW
+            }
+            cy += tileH
+            rowIdx++
+        }
+        canvas.restoreToCount(saveCount)
+    }
+
+    /**
+     * Generates a flattened, high-DPI rasterized A4 PDF quotation (595 × 842 pt).
+     * Every page is rendered offscreen with the locked Connect Media Solutions watermark
+     * composited directly into the bitmap so text/watermark cannot be selected, edited, or deleted.
      */
     fun generateOnePageQuotePdf(
         context: Context,
@@ -220,10 +321,15 @@ object QuoteAndPdfEngine {
     ): File {
         val pageW = 595
         val pageH = 842
+        // 2.5x A4 = 1488 x 2105 px (~180 DPI) — sharp text while safe for low-RAM Android devices
+        val rasterScale = 2.5f
+        val rasterW = (pageW * rasterScale).toInt()
+        val rasterH = (pageH * rasterScale).toInt()
+
         val doc = PdfDocument()
-        val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, 1).create()
-        val page = doc.startPage(pageInfo)
-        val c: Canvas = page.canvas
+        val logoBmp = runCatching {
+            BitmapFactory.decodeResource(context.resources, R.drawable.cms_logo)
+        }.getOrNull()
 
         val darkBg = Color.parseColor("#0B111E")
         val cyan = Color.parseColor("#00A8CC")
@@ -234,6 +340,9 @@ object QuoteAndPdfEngine {
         val borderCol = Color.parseColor("#CBD5E1")
         val greenBg = Color.parseColor("#ECFDF5")
         val greenText = Color.parseColor("#065F46")
+        val footerTop = 742f
+        val pitchLabel = report.pitchSpec?.code ?: "Custom Module"
+        val dateStr = SimpleDateFormat("dd MMM yyyy", Locale.US).format(Date())
 
         val fill = Paint(Paint.ANTI_ALIAS_FLAG)
         val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -268,30 +377,34 @@ object QuoteAndPdfEngine {
             color = mutedText
             textSize = 7.4f
         }
+        val refP = Paint(subP).apply { textAlign = Paint.Align.RIGHT }
+        val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
-        // ── HEADER BAR ────────────────────────────────────────────────────────
+        // ── PAGE 1 (OFFSCREEN RASTER + LOCKED WATERMARK) ─────────────────────
+        val p1Bmp = Bitmap.createBitmap(rasterW, rasterH, Bitmap.Config.ARGB_8888)
+        val c = Canvas(p1Bmp)
+        c.drawColor(Color.WHITE)
+        c.scale(rasterScale, rasterScale)
+
+        // Header Bar (allows custom white-label brand alongside locked CMS watermark)
         fill.color = darkBg
         c.drawRect(0f, 0f, pageW.toFloat(), 88f, fill)
         fill.color = cyan
         c.drawRect(0f, 84f, pageW.toFloat(), 88f, fill)
 
-        val logoBmp = runCatching {
-            BitmapFactory.decodeResource(context.resources, R.drawable.cms_logo)
-        }.getOrNull()
         val textStartX = if (logoBmp != null) {
             val dest = RectF(26f, 18f, 76f, 68f)
-            c.drawBitmap(logoBmp, null, dest, null)
+            c.drawBitmap(logoBmp, null, dest, bmpPaint)
             86f
         } else {
             28f
         }
 
-        c.drawText(brand.companyName.ifBlank { "LED WallPro" }, textStartX, 33f, titleP)
+        c.drawText(brand.companyName.ifBlank { "Connect Media Solutions" }, textStartX, 33f, titleP)
         c.drawText(brand.tagline, textStartX, 47f, subP)
         c.drawText("${brand.phone}  |  ${brand.website}  |  GSTIN: ${brand.gstin}", textStartX, 61f, subP)
         c.drawText(brand.address.take(64), textStartX, 74f, Paint(subP).apply { textSize = 7.1f })
 
-        // Badge on right
         val badgeText = if (pricing.isInternalView) "INTERNAL ESTIMATE" else "CLIENT QUOTATION"
         fill.color = if (pricing.isInternalView) amber else cyan
         c.drawRoundRect(RectF(435f, 20f, 567f, 42f), 11f, 11f, fill)
@@ -302,24 +415,21 @@ object QuoteAndPdfEngine {
             textAlign = Paint.Align.CENTER
         }
         c.drawText(badgeText, 501f, 34f, badgeP)
-        val dateStr = SimpleDateFormat("dd MMM yyyy", Locale.US).format(Date())
-        val refP = Paint(subP).apply { textAlign = Paint.Align.RIGHT }
         c.drawText("Ref: ${pricing.quoteRef}", 567f, 56f, refP)
         c.drawText("Date: $dateStr", 567f, 69f, refP)
 
         var y = 104f
-        // ── CLIENT & PROJECT META ─────────────────────────────────────────────
+        // Client & Project Meta
         fill.color = boxBg
         c.drawRoundRect(RectF(28f, y, 567f, y + 40f), 6f, 6f, fill)
         c.drawRoundRect(RectF(28f, y, 567f, y + 40f), 6f, 6f, stroke)
         c.drawText("CLIENT / SITE:", 38f, y + 15f, mutedP)
         c.drawText("${pricing.clientName} — ${report.input.buildName}", 38f, y + 29f, headP)
-        val pitchLabel = report.pitchSpec?.code ?: "Custom Module"
         c.drawText("SCREEN TYPE & PITCH:", 350f, y + 15f, mutedP)
         c.drawText("${report.input.environment.label} • $pitchLabel • ${report.input.mountingType.label}", 350f, y + 29f, bodyBoldP)
         y += 54f
 
-        // ── 2-COLUMN ENGINEERING SPECS ────────────────────────────────────────
+        // 2-Column Engineering Specs
         fun drawSectionBox(x: Float, top: Float, width: Float, h: Float, heading: String, rows: List<Pair<String, String>>) {
             fill.color = Color.WHITE
             c.drawRoundRect(RectF(x, top, x + width, top + h), 6f, 6f, fill)
@@ -362,7 +472,7 @@ object QuoteAndPdfEngine {
         )
         y += 136f
 
-        // ── MINI CABINET / MAGNETIC MATRIX VISUAL & WIND STRIP ────────────────
+        // Mini Cabinet / Magnetic Matrix Visual & Wind Strip
         fill.color = Color.parseColor("#FFFBEB")
         c.drawRoundRect(RectF(28f, y, 567f, y + 38f), 6f, 6f, fill)
         val warnStroke = Paint(stroke).apply { color = Color.parseColor("#F59E0B") }
@@ -374,7 +484,6 @@ object QuoteAndPdfEngine {
         }
         c.drawText(if (report.cabinet.isMagneticFrame) "MAGNETIC MS FRAME (CABINETLESS) & ENVIRONMENT" else "CABINET LAYOUT & ENVIRONMENT", 38f, y + 13f, Paint(headP).apply { color = amber; textSize = 7.4f })
         c.drawText(envSummary.take(80), 38f, y + 26f, bodyP)
-        // Mini grid diagram on right side of strip (exact module/cabinet count & true aspect ratio)
         val gCols = (if (report.cabinet.isMagneticFrame) report.modulesCols else report.cabinet.cabinetCols).coerceAtLeast(1)
         val gRows = (if (report.cabinet.isMagneticFrame) report.modulesRows else report.cabinet.cabinetRows).coerceAtLeast(1)
         val cellWmm = if (report.cabinet.isMagneticFrame) {
@@ -417,7 +526,7 @@ object QuoteAndPdfEngine {
         }
         y += 45f
 
-        // ── PROJECT SOLUTION & BOM DETAILS BOX ────────────────────────────────
+        // Project Solution & BOM Details Box
         val ps = report.projectSolution
         val bomH = 68f
         fill.color = Color.WHITE
@@ -439,7 +548,7 @@ object QuoteAndPdfEngine {
         }
         y += bomH + 8f
 
-        // ── SPARES KIT BOX ────────────────────────────────────────────────────
+        // Spares Kit Box
         fill.color = Color.WHITE
         c.drawRoundRect(RectF(28f, y, 567f, y + 66f), 6f, 6f, fill)
         c.drawRoundRect(RectF(28f, y, 567f, y + 66f), 6f, 6f, stroke)
@@ -456,7 +565,7 @@ object QuoteAndPdfEngine {
         c.drawText(report.spares.moduleBinNote, 38f, y + 57f, mutedP)
         y += 74f
 
-        // ── PRICING TABLE (INR + GST + CONDITIONAL INTERNAL MARGIN) ───────────
+        // Pricing Table
         val pricingHeight = if (pricing.isInternalView) 186f else 144f
         fill.color = Color.WHITE
         c.drawRoundRect(RectF(28f, y, 567f, y + pricingHeight), 6f, 6f, fill)
@@ -510,20 +619,24 @@ object QuoteAndPdfEngine {
             c.drawText("Internal Note: ${pricing.internalNotes.take(96)}", 28f, y + 6f, Paint(mutedP).apply { color = amber })
         }
 
-        // ── FOOTER, BRANDING, QR SLOT & MANDATORY DISCLAIMER ──────────────────
-        val footerTop = 742f
+        // Footer, Branding, QR Slot & Mandatory Locked Attribution
         c.drawLine(28f, footerTop, 567f, footerTop, stroke)
-        c.drawText("Terms: Quote valid ${pricing.validityDays} days • ${brand.gstNote} • Subject to site survey verification.", 28f, footerTop + 16f, bodyP)
-        c.drawText("${report.engineeringDisclaimer}", 28f, footerTop + 31f, Paint(bodyBoldP).apply { color = amber })
-        c.drawText("${brand.companyName}  •  GSTIN: ${brand.gstin}  •  ${brand.phone}  •  ${brand.website}", 28f, footerTop + 46f, mutedP)
-        c.drawText(brand.address.take(86), 28f, footerTop + 57f, Paint(mutedP).apply { textSize = 6.8f })
-        c.drawText("Authorized Signatory: _______________________", 28f, footerTop + 74f, mutedP)
+        c.drawText("Terms: Quote valid ${pricing.validityDays} days • ${brand.gstNote} • Subject to site survey verification.", 28f, footerTop + 15f, bodyP)
+        c.drawText(report.engineeringDisclaimer, 28f, footerTop + 29f, Paint(bodyBoldP).apply { color = amber })
+        c.drawText("${brand.companyName}  •  GSTIN: ${brand.gstin}  •  ${brand.phone}  •  ${brand.website}", 28f, footerTop + 43f, mutedP)
+        c.drawText(brand.address.take(86), 28f, footerTop + 54f, Paint(mutedP).apply { textSize = 6.8f })
+        c.drawText(
+            "Generated via Connect Media Solutions • ${LockedCmsWatermark.GSTIN} • ${LockedCmsWatermark.WEBSITE}",
+            28f,
+            footerTop + 65f,
+            Paint(mutedP).apply { textSize = 6.2f; color = Color.parseColor("#475569") },
+        )
+        c.drawText("Authorized Signatory: _______________________", 28f, footerTop + 78f, mutedP)
 
         if (brand.showQrPlaceholder) {
             fill.color = boxBg
             c.drawRoundRect(RectF(492f, footerTop + 10f, 567f, footerTop + 82f), 5f, 5f, fill)
             c.drawRoundRect(RectF(492f, footerTop + 10f, 567f, footerTop + 82f), 5f, 5f, stroke)
-            // Stylized QR finder squares placeholder
             fill.color = darkBg
             listOf(500f to footerTop + 18f, 541f to footerTop + 18f, 500f to footerTop + 56f).forEach { (qx, qy) ->
                 c.drawRect(qx, qy, qx + 18f, qy + 18f, fill)
@@ -535,27 +648,40 @@ object QuoteAndPdfEngine {
             c.drawText("SCAN / PORTAL", 529.5f, footerTop + 92f, Paint(mutedP).apply { textAlign = Paint.Align.CENTER; textSize = 5.5f })
         }
 
-        doc.finishPage(page)
+        // Composite mandatory locked Connect Media Solutions watermark directly into Page 1 raster
+        drawLockedWatermarkOverlay(c, pageW.toFloat(), pageH.toFloat())
 
-        // ── OPTIONAL PAGE 2: MULTI-ANGLE 3D VISUAL PREVIEW ────────────────────
+        val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, 1).create()
+        val page = doc.startPage(pageInfo)
+        page.canvas.drawBitmap(p1Bmp, null, RectF(0f, 0f, pageW.toFloat(), pageH.toFloat()), bmpPaint)
+        doc.finishPage(page)
+        p1Bmp.recycle()
+
+        // ── OPTIONAL PAGE 2: MULTI-ANGLE 3D PREVIEW (RASTER + LOCKED WATERMARK) ──
         if (pricing.include3dViewsInQuote) {
-            val p2Info = PdfDocument.PageInfo.Builder(pageW, pageH, 2).create()
-            val p2 = doc.startPage(p2Info)
-            val c2 = p2.canvas
+            val p2Bmp = Bitmap.createBitmap(rasterW, rasterH, Bitmap.Config.ARGB_8888)
+            val c2 = Canvas(p2Bmp)
+            c2.drawColor(Color.WHITE)
+            c2.scale(rasterScale, rasterScale)
 
             fill.color = darkBg
             c2.drawRect(0f, 0f, pageW.toFloat(), 68f, fill)
             fill.color = cyan
             c2.drawRect(0f, 64f, pageW.toFloat(), 68f, fill)
             val p2TitleX = if (logoBmp != null) {
-                c2.drawBitmap(logoBmp, null, RectF(26f, 12f, 68f, 54f), null)
+                c2.drawBitmap(logoBmp, null, RectF(26f, 12f, 68f, 54f), bmpPaint)
                 78f
             } else {
                 28f
             }
             c2.drawText("3D VISUAL PREVIEW — MULTI-ANGLE LAYOUT", p2TitleX, 32f, Paint(titleP).apply { textSize = 14f })
+            val layoutSummary = if (report.cabinet.isMagneticFrame) {
+                "${report.totalModules} mag mods (0 cab)"
+            } else {
+                "${report.cabinet.cabinetCols}×${report.cabinet.cabinetRows} cabs"
+            }
             c2.drawText(
-                "${pricing.clientName} • ${f2(report.exactWidthFeet)}×${f2(report.exactHeightFeet)} ft • ${report.cabinet.cabinetCols}×${report.cabinet.cabinetRows} cabs • ${report.structure.primaryMetal.shortName}",
+                "${pricing.clientName} • ${f2(report.exactWidthFeet)}×${f2(report.exactHeightFeet)} ft • $layoutSummary • ${report.structure.primaryMetal.shortName}",
                 p2TitleX, 49f, subP,
             )
             c2.drawText("Ref: ${pricing.quoteRef}", 567f, 34f, Paint(refP))
@@ -577,7 +703,7 @@ object QuoteAndPdfEngine {
                 c2.drawRoundRect(RectF(bx, by, bx + cardW, by + cardH), 8f, 8f, stroke)
 
                 val bmp: Bitmap = Quote3DSnapshotRenderer.renderSnapshot(report, angle, 640, 380)
-                c2.drawBitmap(bmp, null, RectF(bx + 8f, by + 8f, bx + cardW - 8f, by + 168f), null)
+                c2.drawBitmap(bmp, null, RectF(bx + 8f, by + 8f, bx + cardW - 8f, by + 168f), bmpPaint)
                 bmp.recycle()
 
                 c2.drawText(angle.title, bx + 12f, by + 188f, headP)
@@ -586,27 +712,50 @@ object QuoteAndPdfEngine {
                 c2.drawText("${angle.yawDeg.toInt()}° / ${angle.pitchDeg.toInt()}°", bx + cardW - 12f, by + 188f, degP)
             }
 
-            // Summary spec strip under 2x2 grid
-            val stripTop = 588f
+            // Summary spec strip + BOM recap under 2x2 grid
+            val stripTop = 582f
             fill.color = boxBg
-            c2.drawRoundRect(RectF(28f, stripTop, 567f, stripTop + 72f), 6f, 6f, fill)
-            c2.drawRoundRect(RectF(28f, stripTop, 567f, stripTop + 72f), 6f, 6f, stroke)
-            c2.drawText("3D CONFIGURATION NOTES", 40f, stripTop + 18f, headP)
+            c2.drawRoundRect(RectF(28f, stripTop, 567f, stripTop + 88f), 6f, 6f, fill)
+            c2.drawRoundRect(RectF(28f, stripTop, 567f, stripTop + 88f), 6f, 6f, stroke)
+            c2.drawText("3D CONFIGURATION & BOM NOTES", 40f, stripTop + 18f, headP)
+            val mountDesc = if (report.cabinet.isMagneticFrame) {
+                "Magnetic MS Frame • 0 Cab • ${report.totalModules} mods (${report.cabinet.magneticPillarsCount}× magnets)"
+            } else {
+                "Cabinets: ${report.cabinet.totalCabinets}× ${report.cabinet.recommended.name}"
+            }
             c2.drawText(
-                "• Display: ${report.input.environment.label} $pitchLabel (${report.totalResW}×${report.totalResH} px)  •  Cabinets: ${report.cabinet.totalCabinets}× ${report.cabinet.recommended.name}",
+                "• Display: ${report.input.environment.label} $pitchLabel (${report.totalResW}×${report.totalResH} px)  •  $mountDesc",
                 40f, stripTop + 36f, bodyP,
             )
             c2.drawText(
-                "• Structure Metal: ${report.structure.primaryMetal.shortName} (${report.structure.frameProfileSpec.take(44)})  •  Est. Total Weight: ${f0(report.totalWeightKg)} kg",
+                "• Controller: $ctrlLabel  •  RX: ${ps.receivingCardCount}× ${ps.receivingCard.model}",
                 40f, stripTop + 52f, bodyP,
+            )
+            c2.drawText(
+                "• Structure Metal: ${report.structure.primaryMetal.shortName} (${report.structure.frameProfileSpec.take(40)})  •  Est. Weight: ${f0(report.totalWeightKg)} kg",
+                40f, stripTop + 68f, bodyP,
             )
 
             // Footer on Page 2
             c2.drawLine(28f, footerTop, 567f, footerTop, stroke)
-            c2.drawText(report.engineeringDisclaimer, 28f, footerTop + 20f, Paint(bodyBoldP).apply { color = amber })
-            c2.drawText("3D preview is indicative for client visualization; final bezel, cable routing & brackets follow approved shop drawings.", 28f, footerTop + 36f, mutedP)
-            c2.drawText("${brand.companyName}  •  GSTIN: ${brand.gstin}  •  ${brand.phone}  •  ${brand.website}", 28f, footerTop + 54f, mutedP)
+            c2.drawText(report.engineeringDisclaimer, 28f, footerTop + 18f, Paint(bodyBoldP).apply { color = amber })
+            c2.drawText("3D preview is indicative for client visualization; final bezel, cable routing & brackets follow approved shop drawings.", 28f, footerTop + 34f, mutedP)
+            c2.drawText("${brand.companyName}  •  GSTIN: ${brand.gstin}  •  ${brand.phone}  •  ${brand.website}", 28f, footerTop + 50f, mutedP)
+            c2.drawText(
+                "Generated via Connect Media Solutions • ${LockedCmsWatermark.GSTIN} • ${LockedCmsWatermark.WEBSITE}",
+                28f,
+                footerTop + 64f,
+                Paint(mutedP).apply { textSize = 6.2f; color = Color.parseColor("#475569") },
+            )
+
+            // Composite mandatory locked Connect Media Solutions watermark directly over Page 2 3D & BOM sheet
+            drawLockedWatermarkOverlay(c2, pageW.toFloat(), pageH.toFloat())
+
+            val p2Info = PdfDocument.PageInfo.Builder(pageW, pageH, 2).create()
+            val p2 = doc.startPage(p2Info)
+            p2.canvas.drawBitmap(p2Bmp, null, RectF(0f, 0f, pageW.toFloat(), pageH.toFloat()), bmpPaint)
             doc.finishPage(p2)
+            p2Bmp.recycle()
         }
         logoBmp?.recycle()
 

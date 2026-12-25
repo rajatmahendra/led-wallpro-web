@@ -1455,6 +1455,20 @@ tr.pitch-row:hover { background: var(--elevated); }
     border-radius: 6px;
     background: #F8FAFC;
   }
+  .pq-page {
+    position: relative;
+    overflow: hidden;
+    background: #ffffff;
+  }
+  .pq-watermark-overlay {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    pointer-events: none;
+    z-index: 50;
+  }
   .pq-page-break {
     page-break-before: always;
     break-before: page;

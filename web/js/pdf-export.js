@@ -1,0 +1,1062 @@
+// LED WallPro — Zero-Dependency High-DPI Flattened PDF Exporter & Locked Watermark Engine
+// Renders every quote page offscreen onto a high-DPI Canvas with an immutable
+// Connect Media Solutions diagonal watermark composited directly into the raster image,
+// then encodes JPEG streams into a standard PDF 1.4 binary (no selectable/editable text).
+
+import { f0, f1, f2, formatMoney } from './engine.js';
+
+export const LOCKED_CMS_WATERMARK = Object.freeze({
+  company: 'CONNECT MEDIA SOLUTIONS',
+  companyTitle: 'Connect Media Solutions',
+  gstin: 'GSTIN: 09AOXPR4212G1ZI',
+  address: 'CK 15/13, Sudiya, Varanasi, Uttar Pradesh — 221001',
+  addressShort: 'CK 15/13, Sudiya, Varanasi, UP — 221001',
+  contact: '+91 8299883006 • info@connectmediasolutions.in',
+  website: 'connectmediasolutions.in',
+  angleDeg: -28,
+});
+
+const A4_W_PT = 595.28;
+const A4_H_PT = 841.89;
+const LOGICAL_W = 595;
+const LOGICAL_H = 842;
+// 2.5x A4 (~180 DPI) => 1488 x 2105 px — crisp print text & smooth on mobile RAM
+const RASTER_SCALE = 2.5;
+const FONT_SANS = "system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif";
+const FONT_MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+
+function drawRoundRect(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+function truncateText(ctx, text, maxW) {
+  const s = String(text ?? '');
+  if (ctx.measureText(s).width <= maxW) return s;
+  let out = s;
+  while (out.length > 1 && ctx.measureText(`${out}…`).width > maxW) {
+    out = out.slice(0, -1);
+  }
+  return `${out}…`;
+}
+
+function loadImageSafe(src) {
+  if (!src) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    const timer = setTimeout(() => resolve(null), 4000);
+    img.onload = () => {
+      clearTimeout(timer);
+      resolve(img);
+    };
+    img.onerror = () => {
+      clearTimeout(timer);
+      resolve(null);
+    };
+    img.src = src;
+  });
+}
+
+function drawQrFallbackFinder(ctx, x, y, size, color = '#0B111E') {
+  ctx.fillStyle = color;
+  ctx.fillRect(x, y, size, size);
+  ctx.fillStyle = '#FFFFFF';
+  const b = size * (1 / 7);
+  ctx.fillRect(x + b, y + b, size - 2 * b, size - 2 * b);
+  ctx.fillStyle = color;
+  ctx.fillRect(x + 2 * b, y + 2 * b, size - 4 * b, size - 4 * b);
+}
+
+/**
+ * Draws the mandatory, locked Connect Media Solutions tiled diagonal watermark (-28 deg)
+ * across the entire page in logical coordinates (595 x 842).
+ * Uses a subtle dual-tone pass (soft white halo + soft slate ink) so the watermark stays
+ * readable across both light cards and dark header/3D render areas without obscuring specs.
+ */
+export function drawLockedWatermarkOnCanvas(ctx, pageW = LOGICAL_W, pageH = LOGICAL_H) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, pageW, pageH);
+  ctx.clip();
+
+  ctx.translate(pageW * 0.5, pageH * 0.5);
+  ctx.rotate((LOCKED_CMS_WATERMARK.angleDeg * Math.PI) / 180);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const tileW = 248;
+  const tileH = 126;
+  const halfSpan = 820;
+
+  let rowIdx = 0;
+  for (let cy = -halfSpan; cy <= halfSpan; cy += tileH) {
+    const rowOffset = rowIdx % 2 === 0 ? 0 : tileW * 0.5;
+    for (let cx = -halfSpan - tileW * 0.5 + rowOffset; cx <= halfSpan + tileW * 0.5; cx += tileW) {
+      // Subtle stamp border
+      ctx.lineWidth = 0.7;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      drawRoundRect(ctx, cx - 101.2, cy - 27.2, 204, 59, 5);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.065)';
+      drawRoundRect(ctx, cx - 102, cy - 28, 204, 59, 5);
+      ctx.stroke();
+
+      // Light halo pass (slightly offset) for dark header bars & 3D snapshots
+      ctx.font = `800 11px ${FONT_SANS}`;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+      ctx.fillText(LOCKED_CMS_WATERMARK.company, cx + 0.8, cy - 13.2);
+
+      ctx.font = `700 6.5px ${FONT_SANS}`;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.11)';
+      ctx.fillText(LOCKED_CMS_WATERMARK.gstin, cx + 0.8, cy - 2.7);
+
+      ctx.font = `500 5.9px ${FONT_SANS}`;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.10)';
+      ctx.fillText(LOCKED_CMS_WATERMARK.addressShort, cx + 0.8, cy + 6.7);
+      ctx.fillText(LOCKED_CMS_WATERMARK.contact, cx + 0.8, cy + 15.2);
+
+      ctx.font = `700 6.4px ${FONT_SANS}`;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.11)';
+      ctx.fillText(LOCKED_CMS_WATERMARK.website, cx + 0.8, cy + 24.0);
+
+      // Dark slate pass for subtle crisp contrast on light cards
+      ctx.font = `800 11px ${FONT_SANS}`;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.095)';
+      ctx.fillText(LOCKED_CMS_WATERMARK.company, cx, cy - 14);
+
+      ctx.font = `700 6.5px ${FONT_SANS}`;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.085)';
+      ctx.fillText(LOCKED_CMS_WATERMARK.gstin, cx, cy - 3.5);
+
+      ctx.font = `500 5.9px ${FONT_SANS}`;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.078)';
+      ctx.fillText(LOCKED_CMS_WATERMARK.addressShort, cx, cy + 5.9);
+      ctx.fillText(LOCKED_CMS_WATERMARK.contact, cx, cy + 14.4);
+
+      ctx.font = `700 6.4px ${FONT_SANS}`;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.088)';
+      ctx.fillText(LOCKED_CMS_WATERMARK.website, cx, cy + 23.2);
+    }
+    rowIdx += 1;
+  }
+
+  ctx.restore();
+}
+
+let cachedWatermarkPageDataUrl = '';
+/**
+ * Generates a high-DPI transparent A4 PNG data URL containing the locked Connect Media Solutions
+ * tiled diagonal watermark for print preview / standalone HTML exports.
+ */
+export function getLockedWatermarkPageDataUrl() {
+  if (cachedWatermarkPageDataUrl) return cachedWatermarkPageDataUrl;
+  if (typeof document === 'undefined') return '';
+  const scale = 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(LOGICAL_W * scale);
+  canvas.height = Math.round(LOGICAL_H * scale);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+  ctx.scale(scale, scale);
+  drawLockedWatermarkOnCanvas(ctx, LOGICAL_W, LOGICAL_H);
+  cachedWatermarkPageDataUrl = canvas.toDataURL('image/png');
+  return cachedWatermarkPageDataUrl;
+}
+
+function drawSectionBox(ctx, x, top, width, height, heading, rows) {
+  ctx.fillStyle = '#FFFFFF';
+  drawRoundRect(ctx, x, top, width, height, 6);
+  ctx.fill();
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 0.8;
+  ctx.stroke();
+
+  ctx.save();
+  drawRoundRect(ctx, x, top, width, height, 6);
+  ctx.clip();
+  ctx.fillStyle = '#F1F5F9';
+  ctx.fillRect(x, top, width, 19);
+  ctx.beginPath();
+  ctx.moveTo(x, top + 19);
+  ctx.lineTo(x + width, top + 19);
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 0.6;
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.fillStyle = '#0B111E';
+  ctx.font = `700 8.3px ${FONT_SANS}`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(heading.toUpperCase(), x + 9, top + 9.8);
+
+  let ry = top + 30;
+  for (const [k, v] of rows) {
+    ctx.fillStyle = '#64748B';
+    ctx.font = `400 7.4px ${FONT_SANS}`;
+    ctx.textAlign = 'left';
+    ctx.fillText(k, x + 9, ry);
+
+    ctx.fillStyle = '#1E293B';
+    ctx.font = `700 7.6px ${FONT_MONO}`;
+    ctx.textAlign = 'right';
+    ctx.fillText(truncateText(ctx, v, width - 92), x + width - 9, ry);
+    ry += 13.4;
+  }
+}
+
+function drawMiniGrid(ctx, x, y, boxW, boxH, cols, rows, cellWmm, cellHmm) {
+  const safeCols = Math.max(1, Number(cols) || 1);
+  const safeRows = Math.max(1, Number(rows) || 1);
+  const aspect = (safeCols * Math.max(1, cellWmm || 320)) / (safeRows * Math.max(1, cellHmm || 160));
+  let gw;
+  let gh;
+  if (aspect >= boxW / boxH) {
+    gw = boxW;
+    gh = Math.max(8, boxW / aspect);
+  } else {
+    gh = boxH;
+    gw = Math.max(8, boxH * aspect);
+  }
+  const gx0 = x + (boxW - gw) * 0.5;
+  const gy0 = y + (boxH - gh) * 0.5;
+  ctx.fillStyle = '#0B111E';
+  ctx.fillRect(gx0, gy0, gw, gh);
+
+  const cellW = gw / safeCols;
+  const cellH = gh / safeRows;
+  ctx.strokeStyle = '#00A8CC';
+  ctx.lineWidth = Math.max(0.18, Math.min(0.7, Math.min(cellW, cellH) * 0.14));
+  ctx.beginPath();
+  for (let gc = 0; gc <= safeCols; gc += 1) {
+    const lx = gx0 + gc * cellW;
+    ctx.moveTo(lx, gy0);
+    ctx.lineTo(lx, gy0 + gh);
+  }
+  for (let gr = 0; gr <= safeRows; gr += 1) {
+    const ly = gy0 + gr * cellH;
+    ctx.moveTo(gx0, ly);
+    ctx.lineTo(gx0 + gw, ly);
+  }
+  ctx.stroke();
+}
+
+function drawLockedAttributionFooter(ctx, x, y) {
+  ctx.fillStyle = '#475569';
+  ctx.font = `600 6.2px ${FONT_SANS}`;
+  ctx.textAlign = 'left';
+  ctx.fillText(
+    `Generated via ${LOCKED_CMS_WATERMARK.companyTitle} • ${LOCKED_CMS_WATERMARK.gstin} • ${LOCKED_CMS_WATERMARK.website}`,
+    x,
+    y,
+  );
+}
+
+async function renderPage1Canvas(report, quote, effBrand, state, logoImg) {
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(LOGICAL_W * RASTER_SCALE);
+  canvas.height = Math.round(LOGICAL_H * RASTER_SCALE);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.scale(RASTER_SCALE, RASTER_SCALE);
+
+  const brandName = effBrand.displayName || LOCKED_CMS_WATERMARK.companyTitle;
+  const gstinText = effBrand.gstin || state.brand.gstin || '';
+  const dateStr = new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+  const footerTop = 740;
+
+  // ── HEADER BAR (allows custom white-label brand alongside locked CMS watermark) ──
+  ctx.fillStyle = '#0B111E';
+  ctx.fillRect(0, 0, LOGICAL_W, 88);
+  ctx.fillStyle = '#00A8CC';
+  ctx.fillRect(0, 84, LOGICAL_W, 4);
+
+  let textX = 28;
+  if (logoImg) {
+    ctx.fillStyle = '#FFFFFF';
+    drawRoundRect(ctx, 26, 18, 48, 48, 6);
+    ctx.fill();
+    ctx.save();
+    drawRoundRect(ctx, 28, 20, 44, 44, 4);
+    ctx.clip();
+    const imgRatio = logoImg.width / Math.max(1, logoImg.height);
+    let dw = 44;
+    let dh = 44;
+    if (imgRatio > 1) dh = 44 / imgRatio;
+    else dw = 44 * imgRatio;
+    ctx.drawImage(logoImg, 28 + (44 - dw) * 0.5, 20 + (44 - dh) * 0.5, dw, dh);
+    ctx.restore();
+    textX = 84;
+  }
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `800 15.5px ${FONT_SANS}`;
+  ctx.fillText(truncateText(ctx, brandName, 320), textX, 33);
+
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = `400 8.2px ${FONT_SANS}`;
+  ctx.fillText(truncateText(ctx, state.brand.tagline || 'LED Video Wall Supplier & Installation', 330), textX, 47);
+
+  const metaContact = [
+    state.brand.phone,
+    state.brand.website,
+    gstinText ? `GSTIN: ${gstinText}` : '',
+  ].filter(Boolean).join('  |  ');
+  ctx.fillText(truncateText(ctx, metaContact, 340), textX, 60);
+
+  if (state.brand.address) {
+    ctx.fillStyle = '#94A3B8';
+    ctx.font = `400 7.1px ${FONT_SANS}`;
+    ctx.fillText(truncateText(ctx, state.brand.address, 340), textX, 73);
+  }
+
+  const badgeText = quote.isInternalView ? 'INTERNAL ESTIMATE' : 'CLIENT QUOTATION';
+  ctx.fillStyle = quote.isInternalView ? '#D97706' : '#00A8CC';
+  drawRoundRect(ctx, 437, 20, 130, 22, 11);
+  ctx.fill();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `700 7.8px ${FONT_SANS}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(badgeText, 502, 31.2);
+
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = `500 8.1px ${FONT_SANS}`;
+  ctx.fillText(`Ref: ${state.pricing.quoteRef}`, 567, 56);
+  ctx.fillText(`Date: ${dateStr}`, 567, 69);
+
+  // ── CLIENT & PROJECT META ───────────────────────────────────────────────
+  let y = 102;
+  ctx.fillStyle = '#F1F5F9';
+  drawRoundRect(ctx, 28, y, 539, 40, 6);
+  ctx.fill();
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 0.8;
+  ctx.stroke();
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#64748B';
+  ctx.font = `600 6.8px ${FONT_SANS}`;
+  ctx.fillText('CLIENT / SITE:', 38, y + 14);
+  ctx.fillStyle = '#0B111E';
+  ctx.font = `700 9.4px ${FONT_SANS}`;
+  ctx.fillText(truncateText(ctx, `${state.pricing.clientName} — ${state.input.buildName}`, 290), 38, y + 29);
+
+  ctx.fillStyle = '#64748B';
+  ctx.font = `600 6.8px ${FONT_SANS}`;
+  ctx.fillText('SYSTEM TYPE & PITCH:', 344, y + 14);
+  ctx.fillStyle = '#1E293B';
+  ctx.font = `700 8.4px ${FONT_SANS}`;
+  ctx.fillText(
+    truncateText(ctx, `${report.env} • ${report.pitchLabel} • ${state.input.mounting.replace(/_/g, ' ')}`, 214),
+    344,
+    y + 29,
+  );
+  y += 50;
+
+  // ── 2-COLUMN ENGINEERING SPECS ──────────────────────────────────────────
+  drawSectionBox(
+    ctx,
+    28,
+    y,
+    264,
+    126,
+    report.isMagneticFrame ? 'Display Matrix & Magnetic Frame' : 'Display Matrix & Cabinet',
+    [
+      ['Exact Size (ft)', `${f2(report.exactWft)} × ${f2(report.exactHft)} ft`],
+      ['Exact Size (m)', `${f2(report.exactWm)} × ${f2(report.exactHm)} m`],
+      ['Area / Ratio', `${f1(report.areaSqFt)} ft² (${report.aspectRatioText})`],
+      [
+        report.isMagneticFrame ? 'Mag Grid' : 'Mod / Cab',
+        report.isMagneticFrame
+          ? `${report.modCols}×${report.modRows} mod (0 cab)`
+          : `${report.modCols}×${report.modRows} • ${report.cabinet.cabCols}×${report.cabinet.cabRows}`,
+      ],
+      ['Resolution', `${report.totalResW}×${report.totalResH} (${f1(report.totalPixels / 1e6)} MP)`],
+      ['Viewing Dist.', `Min ${f1(report.minViewM)}m / Opt ${f1(report.optViewM)}m`],
+      [
+        report.isMagneticFrame ? 'Magnets / Wt' : 'IP / Weight',
+        report.isMagneticFrame
+          ? `${report.magneticPillars}× mag • ${f0(report.totalWeightKg)} kg`
+          : `${report.cabinet.spec.ip} • ${f0(report.totalWeightKg)} kg`,
+      ],
+    ],
+  );
+
+  drawSectionBox(
+    ctx,
+    303,
+    y,
+    264,
+    126,
+    'Electrical, Wiring & Metal',
+    [
+      ['Peak / Avg Load', `${f2(report.peakKw)} / ${f2(report.avgKw)} kW`],
+      ['Main / Branch', `${report.mainBreakerLabel} / ${report.branchCircuits}×`],
+      ['SMPS / DG', `${report.smpsCount}× (${report.genKva} kVA DG)`],
+      ['Main AC Feeder', report.mainCableLabel],
+      ['Controller', `${report.controller.model} (${report.ports8Bit}p)`],
+      ['Frame Metal', report.primaryMetal.shortName],
+      [
+        'Fasteners',
+        report.isMagneticFrame
+          ? (report.env === 'OUTDOOR' ? 'Magnets + SS Tether' : 'M4/M6 Magnets')
+          : (state.input.isCoastal ? 'SS316 Marine' : 'SS304'),
+      ],
+    ],
+  );
+  y += 135;
+
+  // ── MINI MATRIX & ENVIRONMENT STRIP ─────────────────────────────────────
+  ctx.fillStyle = '#FFFBEB';
+  drawRoundRect(ctx, 28, y, 539, 40, 6);
+  ctx.fill();
+  ctx.strokeStyle = '#F59E0B';
+  ctx.lineWidth = 0.8;
+  ctx.stroke();
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#B45309';
+  ctx.font = `700 7.3px ${FONT_SANS}`;
+  ctx.fillText(
+    report.isMagneticFrame ? 'MAGNETIC MS FRAME (CABINETLESS) & ENVIRONMENT' : 'CABINET LAYOUT & ENVIRONMENT',
+    38,
+    y + 13,
+  );
+  const envLine = [
+    report.isMagneticFrame ? report.msFrameProfile : '',
+    report.windLoadKn > 0 ? `Wind @${report.windSpeedKmh} km/h: ${f1(report.windLoadKn)} kN (${f0(report.windPressureNm2)} N/m²)` : 'Indoor',
+    `RH ${report.humidity}%`,
+    report.perPhaseHint,
+  ].filter(Boolean).join(' • ');
+  ctx.fillStyle = '#1E293B';
+  ctx.font = `400 7.5px ${FONT_SANS}`;
+  ctx.fillText(truncateText(ctx, envLine, 438), 38, y + 27);
+
+  if (report.isMagneticFrame) {
+    drawMiniGrid(ctx, 492, y + 5, 66, 30, report.modCols, report.modRows, report.modW, report.modH);
+  } else {
+    drawMiniGrid(ctx, 492, y + 5, 66, 30, report.cabinet.cabCols, report.cabinet.cabRows, report.cabinet.spec.w, report.cabinet.spec.h);
+  }
+  y += 48;
+
+  // ── PROJECT SOLUTION & BOM BOX ──────────────────────────────────────────
+  if (report.projectSolution) {
+    const ps = report.projectSolution;
+    const bomH = 74;
+    ctx.fillStyle = '#FFFFFF';
+    drawRoundRect(ctx, 28, y, 539, bomH, 6);
+    ctx.fill();
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+
+    ctx.save();
+    drawRoundRect(ctx, 28, y, 539, bomH, 6);
+    ctx.clip();
+    ctx.fillStyle = '#F1F5F9';
+    ctx.fillRect(28, y, 539, 18);
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.lineWidth = 0.6;
+    ctx.beginPath();
+    ctx.moveTo(28, y + 18);
+    ctx.lineTo(567, y + 18);
+    ctx.stroke();
+    ctx.restore();
+
+    const swNames = (ps.softwareStack || []).map((s) => s.name).join(' / ');
+    ctx.fillStyle = '#0B111E';
+    ctx.font = `700 8px ${FONT_SANS}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(
+      truncateText(ctx, `PROJECT SOLUTION & BOM (${String(ps.brandLabel || '').toUpperCase()} • ${swNames})`, 518),
+      37,
+      y + 9.2,
+    );
+
+    const ctrlLabel = `${ps.controllerQty > 1 ? `${ps.controllerQty}× ` : ''}${ps.controller.brand} ${ps.controller.model} (Max ${f2(ps.controller.maxPx / 1e6)}M px, ${ps.controller.ports}p)`;
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = '#0F172A';
+    ctx.font = `700 7.7px ${FONT_SANS}`;
+    ctx.fillText(truncateText(ctx, `Controller: ${ctrlLabel}`, 280), 37, y + 31);
+    ctx.fillText(
+      truncateText(ctx, `RX Cards: ${ps.rxCardCount}× ${ps.rxCard.model} (${ps.rxCard.capacityLabel})`, 245),
+      316,
+      y + 31,
+    );
+
+    const items = ps.bomItems || [];
+    const colsCount = Math.min(5, Math.max(1, items.length));
+    const gap = 4;
+    const itemW = (521 - gap * (colsCount - 1)) / colsCount;
+    items.slice(0, 5).forEach((it, idx) => {
+      const ix = 37 + idx * (itemW + gap);
+      ctx.fillStyle = '#F8FAFC';
+      drawRoundRect(ctx, ix, y + 38, itemW, 30, 4);
+      ctx.fill();
+      ctx.strokeStyle = '#E2E8F0';
+      ctx.lineWidth = 0.6;
+      ctx.stroke();
+      ctx.fillStyle = '#0F172A';
+      ctx.font = `700 7px ${FONT_SANS}`;
+      ctx.fillText(truncateText(ctx, `${it.qty}× ${it.label}`, itemW - 8), ix + 4, y + 50);
+      ctx.fillStyle = '#64748B';
+      ctx.font = `400 6px ${FONT_SANS}`;
+      ctx.fillText(truncateText(ctx, it.note || '', itemW - 8), ix + 4, y + 61);
+    });
+    y += bomH + 8;
+  }
+
+  // ── SPARES KIT BOX ──────────────────────────────────────────────────────
+  ctx.fillStyle = '#FFFFFF';
+  drawRoundRect(ctx, 28, y, 539, 60, 6);
+  ctx.fill();
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 0.8;
+  ctx.stroke();
+
+  ctx.save();
+  drawRoundRect(ctx, 28, y, 539, 60, 6);
+  ctx.clip();
+  ctx.fillStyle = '#F1F5F9';
+  ctx.fillRect(28, y, 539, 18);
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 0.6;
+  ctx.beginPath();
+  ctx.moveTo(28, y + 18);
+  ctx.lineTo(567, y + 18);
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.fillStyle = '#0B111E';
+  ctx.font = `700 8px ${FONT_SANS}`;
+  ctx.textBaseline = 'middle';
+  ctx.fillText(truncateText(ctx, `RECOMMENDED FIELD SPARES KIT (${report.spares.scaleNote})`, 518), 37, y + 9.2);
+
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#1E293B';
+  ctx.font = `700 7.6px ${FONT_SANS}`;
+  ctx.fillText(`• ${report.spares.modules}× LED Modules (same bin)`, 37, y + 32);
+  ctx.fillText(`• ${report.spares.smps}× SMPS Units`, 226, y + 32);
+  ctx.fillText(`• ${report.spares.rx}× Pre-flashed RX Cards`, 392, y + 32);
+  ctx.font = `400 7.4px ${FONT_SANS}`;
+  ctx.fillText(`• ${report.spares.hub75}× HUB75 Ribbons`, 37, y + 47);
+  ctx.fillText(`• ${report.spares.cat6}× Cat6 STP Cables`, 226, y + 47);
+  ctx.fillText(`• ${report.spares.kits}× SS304 / Sealant Kits`, 392, y + 47);
+  y += 68;
+
+  // ── COMMERCIAL SUMMARY TABLE ────────────────────────────────────────────
+  const pricingRows = quote.isInternalView
+    ? [
+        [`Hardware & Cabinet Base (${f1(report.areaSqFt)} ft²)`, formatMoney(quote.hw, quote.currency), '#1E293B', false],
+        [`Structure Fabrication (${report.primaryMetal.shortName})`, formatMoney(quote.struct, quote.currency), '#1E293B', false],
+        ['Controller / Processor', formatMoney(quote.proc, quote.currency), '#1E293B', false],
+        ['Installation & DB Cabling', formatMoney(quote.inst, quote.currency), '#1E293B', false],
+        ['Spares Allowance', formatMoney(quote.spr, quote.currency), '#1E293B', false],
+        [`Internal Margin (${f1(quote.marginPct)}%)`, formatMoney(quote.margin, quote.currency), '#B45309', true],
+      ]
+    : [
+        [`Turnkey LED Display System (${f1(report.areaSqFt)} ft² • ${report.pitchLabel})`, formatMoney(quote.hw + quote.struct + quote.margin * 0.72, quote.currency), '#1E293B', false],
+        [`Video Processor (${report.controller.brand} ${report.controller.model})`, formatMoney(quote.proc + quote.margin * 0.14, quote.currency), '#1E293B', false],
+        ['Installation, Mounting & Commissioning', formatMoney(quote.inst + quote.margin * 0.10, quote.currency), '#1E293B', false],
+        ['Recommended Field Spares Kit', formatMoney(quote.spr + quote.margin * 0.04, quote.currency), '#1E293B', false],
+      ];
+
+  const pricingH = 26 + pricingRows.length * 14.2 + 64;
+  ctx.fillStyle = '#FFFFFF';
+  drawRoundRect(ctx, 28, y, 539, pricingH, 6);
+  ctx.fill();
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 0.8;
+  ctx.stroke();
+
+  ctx.save();
+  drawRoundRect(ctx, 28, y, 539, pricingH, 6);
+  ctx.clip();
+  ctx.fillStyle = '#F1F5F9';
+  ctx.fillRect(28, y, 539, 19);
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 0.6;
+  ctx.beginPath();
+  ctx.moveTo(28, y + 19);
+  ctx.lineTo(567, y + 19);
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.fillStyle = '#0B111E';
+  ctx.font = `700 8.2px ${FONT_SANS}`;
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`COMMERCIAL SUMMARY (${quote.currency} • HSN ${state.brand.hsnCode || '8528'})`, 37, y + 9.6);
+
+  ctx.textBaseline = 'alphabetic';
+  let py = y + 32;
+  for (const [label, val, col, isBold] of pricingRows) {
+    ctx.textAlign = 'left';
+    ctx.fillStyle = isBold ? col : '#1E293B';
+    ctx.font = `${isBold ? '700' : '400'} 7.9px ${FONT_SANS}`;
+    ctx.fillText(truncateText(ctx, label, 370), 37, py);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = col;
+    ctx.font = `700 8.1px ${FONT_MONO}`;
+    ctx.fillText(val, 557, py);
+    py += 14.2;
+  }
+
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 0.7;
+  ctx.beginPath();
+  ctx.moveTo(37, py - 9);
+  ctx.lineTo(557, py - 9);
+  ctx.stroke();
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#0F172A';
+  ctx.font = `700 8px ${FONT_SANS}`;
+  ctx.fillText(`Subtotal (Ex-GST) • ~${formatMoney(quote.ratePerSqFt, quote.currency)}/ft²`, 37, py + 2);
+  ctx.textAlign = 'right';
+  ctx.font = `700 8.2px ${FONT_MONO}`;
+  ctx.fillText(formatMoney(quote.subtotal, quote.currency), 557, py + 2);
+  py += 14;
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#334155';
+  ctx.font = `400 7.7px ${FONT_SANS}`;
+  ctx.fillText(truncateText(ctx, `GST (${f0(quote.gstPct)}% — ${state.brand.gstNote || ''})`, 390), 37, py + 2);
+  ctx.textAlign = 'right';
+  ctx.font = `700 8px ${FONT_MONO}`;
+  ctx.fillText(formatMoney(quote.gst, quote.currency), 557, py + 2);
+  py += 12;
+
+  ctx.fillStyle = '#ECFDF5';
+  drawRoundRect(ctx, 35, py, 524, 24, 4);
+  ctx.fill();
+  ctx.strokeStyle = '#059669';
+  ctx.lineWidth = 0.9;
+  ctx.stroke();
+  ctx.fillStyle = '#065F46';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.font = `800 10.5px ${FONT_SANS}`;
+  ctx.fillText('TOTAL PAYABLE (INC. GST)', 44, py + 12.2);
+  ctx.textAlign = 'right';
+  ctx.font = `800 11px ${FONT_MONO}`;
+  ctx.fillText(formatMoney(quote.grandTotal, quote.currency), 550, py + 12.2);
+
+  // ── FOOTER, BRAND, QR & LOCKED ATTRIBUTION ──────────────────────────────
+  ctx.textBaseline = 'alphabetic';
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 0.8;
+  ctx.beginPath();
+  ctx.moveTo(28, footerTop);
+  ctx.lineTo(567, footerTop);
+  ctx.stroke();
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#334155';
+  ctx.font = `400 7.7px ${FONT_SANS}`;
+  ctx.fillText(
+    truncateText(ctx, `Quote valid ${state.pricing.validityDays} days • ${state.brand.gstNote || ''} • Subject to site verification.`, 450),
+    28,
+    footerTop + 15,
+  );
+  ctx.fillStyle = '#B45309';
+  ctx.font = `700 7.7px ${FONT_SANS}`;
+  ctx.fillText(truncateText(ctx, report.disclaimer || '', 450), 28, footerTop + 29);
+  ctx.fillStyle = '#64748B';
+  ctx.font = `400 7.1px ${FONT_SANS}`;
+  ctx.fillText(
+    truncateText(ctx, `${brandName}${gstinText ? ` • GSTIN: ${gstinText}` : ''} • ${state.brand.phone || ''} • ${state.brand.website || ''}`, 450),
+    28,
+    footerTop + 42,
+  );
+  if (state.brand.address) {
+    ctx.font = `400 6.7px ${FONT_SANS}`;
+    ctx.fillText(truncateText(ctx, state.brand.address, 450), 28, footerTop + 53);
+  }
+  drawLockedAttributionFooter(ctx, 28, footerTop + 65);
+  ctx.fillStyle = '#475569';
+  ctx.font = `400 7.2px ${FONT_SANS}`;
+  ctx.fillText('Authorized Signatory: _______________________________', 28, footerTop + 79);
+
+  if (state.brand.showQr) {
+    ctx.fillStyle = '#F8FAFC';
+    drawRoundRect(ctx, 492, footerTop + 8, 75, 74, 5);
+    ctx.fill();
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.lineWidth = 0.7;
+    ctx.stroke();
+    drawQrFallbackFinder(ctx, 500, footerTop + 15, 18);
+    drawQrFallbackFinder(ctx, 541, footerTop + 15, 18);
+    drawQrFallbackFinder(ctx, 500, footerTop + 54, 18);
+    ctx.fillStyle = '#0B111E';
+    ctx.fillRect(524, footerTop + 22, 6, 6);
+    ctx.fillRect(530, footerTop + 34, 8, 8);
+    ctx.fillRect(522, footerTop + 42, 6, 6);
+    ctx.fillRect(540, footerTop + 44, 12, 6);
+    ctx.fillRect(526, footerTop + 58, 10, 8);
+    ctx.fillRect(544, footerTop + 58, 12, 12);
+    ctx.fillStyle = '#64748B';
+    ctx.font = `600 5.4px ${FONT_SANS}`;
+    ctx.textAlign = 'center';
+    ctx.fillText(truncateText(ctx, state.brand.website || LOCKED_CMS_WATERMARK.website, 70), 529.5, footerTop + 90);
+  }
+
+  // ── MANDATORY LOCKED WATERMARK COMPOSITED LAST ON TOP OF EVERYTHING ─────
+  drawLockedWatermarkOnCanvas(ctx, LOGICAL_W, LOGICAL_H);
+  return canvas;
+}
+
+async function renderPage2Canvas(report, effBrand, state, logoImg, renderSnapshotFn) {
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(LOGICAL_W * RASTER_SCALE);
+  canvas.height = Math.round(LOGICAL_H * RASTER_SCALE);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.scale(RASTER_SCALE, RASTER_SCALE);
+
+  const brandName = effBrand.displayName || LOCKED_CMS_WATERMARK.companyTitle;
+  const gstinText = effBrand.gstin || state.brand.gstin || '';
+  const footerTop = 740;
+
+  // Header
+  ctx.fillStyle = '#0B111E';
+  ctx.fillRect(0, 0, LOGICAL_W, 70);
+  ctx.fillStyle = '#00A8CC';
+  ctx.fillRect(0, 66, LOGICAL_W, 4);
+
+  let textX = 28;
+  if (logoImg) {
+    ctx.fillStyle = '#FFFFFF';
+    drawRoundRect(ctx, 26, 12, 42, 42, 6);
+    ctx.fill();
+    ctx.drawImage(logoImg, 28, 14, 38, 38);
+    textX = 78;
+  }
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `800 13.5px ${FONT_SANS}`;
+  ctx.fillText('3D Visual Preview — Multi-Angle Layout', textX, 31);
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = `400 8px ${FONT_SANS}`;
+  const layoutSummary = report.isMagneticFrame
+    ? `${report.totalModules} mag mods (0 cab)`
+    : `${report.cabinet.cabCols}×${report.cabinet.cabRows} cabs`;
+  ctx.fillText(
+    truncateText(ctx, `${state.pricing.clientName} • ${f2(report.exactWft)}×${f2(report.exactHft)} ft • ${layoutSummary} • ${report.primaryMetal.shortName}`, 360),
+    textX,
+    47,
+  );
+
+  ctx.fillStyle = '#00A8CC';
+  drawRoundRect(ctx, 476, 16, 91, 20, 10);
+  ctx.fill();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `700 7.5px ${FONT_SANS}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('PAGE 2 OF 2', 521.5, 26.2);
+
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = `500 8px ${FONT_SANS}`;
+  ctx.fillText(`Ref: ${state.pricing.quoteRef}`, 567, 50);
+
+  // 2x2 Multi-Angle 3D Snapshots
+  const angles = [
+    { title: 'ISO FRONT VIEW', sub: '3/4 Perspective • Full Wall', yaw: -32, pitch: 16, zoom: 1.0 },
+    { title: 'FRONT ELEVATION', sub: 'Display Matrix & Cabinet Grid', yaw: 0, pitch: 0, zoom: 1.05 },
+    { title: 'SIDE PROFILE', sub: 'Cabinet Depth & Mounting Frame', yaw: -78, pitch: 6, zoom: 1.06 },
+    { title: 'REAR SERVICE VIEW', sub: 'SMPS, RX Card & Truss Rails', yaw: 156, pitch: 14, zoom: 1.02 },
+  ];
+  const positions = [
+    [28, 92],
+    [303, 92],
+    [28, 332],
+    [303, 332],
+  ];
+  const cardW = 264;
+  const cardH = 224;
+
+  for (let i = 0; i < angles.length; i += 1) {
+    const a = angles[i];
+    const [bx, by] = positions[i];
+    ctx.fillStyle = '#FFFFFF';
+    drawRoundRect(ctx, bx, by, cardW, cardH, 8);
+    ctx.fill();
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+
+    const snapUrl = renderSnapshotFn
+      ? renderSnapshotFn(report, { subject: 'FULL_WALL', pattern: 'SHOWREEL', yaw: a.yaw, pitch: a.pitch, zoom: a.zoom, showGrid: true, exploded: false }, 640, 380)
+      : '';
+    const snapImg = await loadImageSafe(snapUrl);
+    ctx.save();
+    drawRoundRect(ctx, bx + 6, by + 6, cardW - 12, 166, 5);
+    ctx.clip();
+    ctx.fillStyle = '#0A0E17';
+    ctx.fillRect(bx + 6, by + 6, cardW - 12, 166);
+    if (snapImg) {
+      ctx.drawImage(snapImg, bx + 6, by + 6, cardW - 12, 166);
+    }
+    ctx.restore();
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#0F172A';
+    ctx.font = `700 8.8px ${FONT_SANS}`;
+    ctx.fillText(a.title, bx + 12, by + 190);
+    ctx.fillStyle = '#64748B';
+    ctx.font = `400 7.4px ${FONT_SANS}`;
+    ctx.fillText(a.sub, bx + 12, by + 206);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#0284C7';
+    ctx.font = `700 7.8px ${FONT_MONO}`;
+    ctx.fillText(`${a.yaw}° / ${a.pitch}°`, bx + cardW - 12, by + 190);
+  }
+
+  // Configuration & BOM Notes Box
+  const ps = report.projectSolution;
+  const bomRows = [
+    ['Display & Pitch', `${report.env} • ${report.pitchLabel} (${report.totalResW}×${report.totalResH} px)`],
+    [
+      report.isMagneticFrame ? 'Magnetic Mount' : 'Cabinet Array',
+      report.isMagneticFrame
+        ? `0 Cabinets • ${report.totalModules} mods (${report.magneticPillars}× magnets)`
+        : `${report.cabinet.totalCabinets}× ${report.cabinet.spec.name} (${report.cabinet.cabCols}×${report.cabinet.cabRows})`,
+    ],
+    [
+      'Controller / RX',
+      ps
+        ? `${ps.controllerQty > 1 ? `${ps.controllerQty}× ` : ''}${ps.controller.brand} ${ps.controller.model} • ${ps.rxCardCount}× ${ps.rxCard.model}`
+        : `${report.controller.brand} ${report.controller.model}`,
+    ],
+    ['Structure Metal', `${report.primaryMetal.shortName} • ${report.fastenerSpec}`],
+    ['Estimated Total Weight', `${f0(report.totalWeightKg)} kg`],
+  ];
+  drawSectionBox(ctx, 28, 578, 539, 98, '3D Configuration & BOM Notes', bomRows);
+
+  // Footer
+  ctx.textBaseline = 'alphabetic';
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 0.8;
+  ctx.beginPath();
+  ctx.moveTo(28, footerTop);
+  ctx.lineTo(567, footerTop);
+  ctx.stroke();
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#B45309';
+  ctx.font = `700 7.7px ${FONT_SANS}`;
+  ctx.fillText(truncateText(ctx, report.disclaimer || '', 530), 28, footerTop + 18);
+  ctx.fillStyle = '#475569';
+  ctx.font = `400 7.5px ${FONT_SANS}`;
+  ctx.fillText('3D renders are indicative for client visualization; final bezel, cable routing & brackets follow approved shop drawings.', 28, footerTop + 34);
+  ctx.fillStyle = '#64748B';
+  ctx.font = `400 7.2px ${FONT_SANS}`;
+  ctx.fillText(
+    truncateText(ctx, `${brandName}${gstinText ? ` • GSTIN: ${gstinText}` : ''} • ${state.brand.phone || ''} • ${state.brand.website || ''}`, 530),
+    28,
+    footerTop + 50,
+  );
+  drawLockedAttributionFooter(ctx, 28, footerTop + 65);
+
+  // ── MANDATORY LOCKED WATERMARK COMPOSITED OVER PAGE 2 3D/BOM SHEET ─────
+  drawLockedWatermarkOnCanvas(ctx, LOGICAL_W, LOGICAL_H);
+  return canvas;
+}
+
+function canvasToJpegBytes(canvas, quality = 0.91) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        reject(new Error('Canvas JPEG export failed'));
+        return;
+      }
+      blob.arrayBuffer().then((buf) => resolve(new Uint8Array(buf))).catch(reject);
+    }, 'image/jpeg', quality);
+  });
+}
+
+function encodeAscii(str) {
+  const out = new Uint8Array(str.length);
+  for (let i = 0; i < str.length; i += 1) {
+    out[i] = str.charCodeAt(i) & 0xff;
+  }
+  return out;
+}
+
+function pdfEscapeString(str) {
+  return String(str || '').replace(/([()\\])/g, '\\$1');
+}
+
+/**
+ * Pure-JS PDF 1.4 binary builder wrapping full-bleed JPEG page streams (/DCTDecode).
+ * Zero text objects or vector watermark paths are emitted — casual PDF readers
+ * cannot select, copy, edit, or delete the flattened watermark or quote content.
+ *
+ * @param {Array<{ bytes: Uint8Array, width: number, height: number }>} jpegPages
+ * @param {object} meta
+ * @returns {Blob}
+ */
+export function buildRasterPdfBytes(jpegPages, meta = {}) {
+  if (!Array.isArray(jpegPages) || jpegPages.length === 0) {
+    throw new Error('At least one rendered PDF page is required');
+  }
+  const chunks = [];
+  let offset = 0;
+  const offsets = [0]; // object 0 is always free
+
+  const pushBytes = (arr) => {
+    chunks.push(arr);
+    offset += arr.byteLength;
+  };
+  const pushStr = (str) => pushBytes(encodeAscii(str));
+
+  const startObj = (id) => {
+    offsets[id] = offset;
+    pushStr(`${id} 0 obj\n`);
+  };
+  const endObj = () => pushStr('\nendobj\n');
+
+  // Binary PDF header comment marks file as binary for transfer tools
+  pushBytes(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, 0x25, 0xff, 0xff, 0xff, 0xff, 0x0a]));
+
+  // Object allocation:
+  // 1: Catalog, 2: Pages, 3: Info
+  // For each page i: imageObj, contentObj, pageObj
+  const pageIds = [];
+  let nextId = 4;
+  const layout = jpegPages.map((pg) => {
+    const imgId = nextId++;
+    const contentId = nextId++;
+    const pageId = nextId++;
+    pageIds.push(pageId);
+    return { pg, imgId, contentId, pageId };
+  });
+
+  // 1: Catalog
+  startObj(1);
+  pushStr('<< /Type /Catalog /Pages 2 0 R >>');
+  endObj();
+
+  // 2: Pages
+  startObj(2);
+  pushStr(`<< /Type /Pages /Count ${pageIds.length} /Kids [ ${pageIds.map((id) => `${id} 0 R`).join(' ')} ] >>`);
+  endObj();
+
+  // 3: Info
+  startObj(3);
+  const title = pdfEscapeString(meta.title || 'LED WallPro Quotation');
+  const creator = pdfEscapeString(`${LOCKED_CMS_WATERMARK.companyTitle} (${LOCKED_CMS_WATERMARK.website})`);
+  const subject = pdfEscapeString(`Watermarked flattened PDF • ${LOCKED_CMS_WATERMARK.gstin}`);
+  pushStr(`<< /Title (${title}) /Author (${creator}) /Creator (${creator}) /Producer (LED WallPro Raster PDF Engine) /Subject (${subject}) >>`);
+  endObj();
+
+  for (const { pg, imgId, contentId, pageId } of layout) {
+    // Image XObject (/DCTDecode JPEG)
+    startObj(imgId);
+    pushStr(
+      `<< /Type /XObject /Subtype /Image /Width ${pg.width} /Height ${pg.height} ` +
+      `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${pg.bytes.byteLength} >>\nstream\n`,
+    );
+    pushBytes(pg.bytes);
+    pushStr('\nendstream');
+    endObj();
+
+    // Content stream drawing the single flattened raster page full-bleed
+    const streamStr = `q\n${A4_W_PT.toFixed(2)} 0 0 ${A4_H_PT.toFixed(2)} 0 0 cm\n/Im1 Do\nQ\n`;
+    const streamBytes = encodeAscii(streamStr);
+    startObj(contentId);
+    pushStr(`<< /Length ${streamBytes.byteLength} >>\nstream\n`);
+    pushBytes(streamBytes);
+    pushStr('endstream');
+    endObj();
+
+    // Page object
+    startObj(pageId);
+    pushStr(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${A4_W_PT.toFixed(2)} ${A4_H_PT.toFixed(2)}] ` +
+      `/Resources << /XObject << /Im1 ${imgId} 0 R >> >> /Contents ${contentId} 0 R >>`,
+    );
+    endObj();
+  }
+
+  // Cross-reference table
+  const xrefStart = offset;
+  const totalObjs = nextId;
+  pushStr(`xref\n0 ${totalObjs}\n`);
+  pushStr('0000000000 65535 f \n');
+  for (let id = 1; id < totalObjs; id += 1) {
+    const offStr = String(offsets[id] || 0).padStart(10, '0');
+    pushStr(`${offStr} 00000 n \n`);
+  }
+
+  pushStr(
+    `trailer\n<< /Size ${totalObjs} /Root 1 0 R /Info 3 0 R >>\n` +
+    `startxref\n${xrefStart}\n%%EOF\n`,
+  );
+
+  // Concatenate into a single Uint8Array
+  const totalLen = chunks.reduce((acc, c) => acc + c.byteLength, 0);
+  const out = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const c of chunks) {
+    out.set(c, pos);
+    pos += c.byteLength;
+  }
+  return out;
+}
+
+/**
+ * Generates a flattened, rasterized PDF Blob containing Page 1 (and optional Page 2 3D/BOM)
+ * with the locked Connect Media Solutions diagonal watermark baked into every page.
+ */
+export async function renderFlattenedQuotePdfBlob({
+  report,
+  quote,
+  effBrand,
+  state,
+  logoSrc,
+  renderSnapshotFn,
+}) {
+  const logoImg = await loadImageSafe(logoSrc);
+  const p1Canvas = await renderPage1Canvas(report, quote, effBrand, state, logoImg);
+  const p1Bytes = await canvasToJpegBytes(p1Canvas, 0.91);
+  const pages = [{ bytes: p1Bytes, width: p1Canvas.width, height: p1Canvas.height }];
+
+  if (state.pricing.include3dViews) {
+    const p2Canvas = await renderPage2Canvas(report, effBrand, state, logoImg, renderSnapshotFn);
+    const p2Bytes = await canvasToJpegBytes(p2Canvas, 0.90);
+    pages.push({ bytes: p2Bytes, width: p2Canvas.width, height: p2Canvas.height });
+  }
+
+  const pdfBytes = buildRasterPdfBytes(pages, {
+    title: `${effBrand.displayName || LOCKED_CMS_WATERMARK.companyTitle} — ${state.pricing.quoteRef}`,
+  });
+  return new Blob([pdfBytes], { type: 'application/pdf' });
+}
