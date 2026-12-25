@@ -99,12 +99,59 @@ export const SMPS_UNITS = [
 ];
 
 export const CONTROLLERS = [
-  { id: 'ctrl_tb40', brand: 'NovaStar', model: 'TB40 / MCTRL300', maxPx: 1300000, ports: 2, pxPort8: 650000, pxPort10: 320000, inputs: 'HDMI 1.3 / DVI / USB / Wi-Fi', backup: false },
-  { id: 'ctrl_vx400', brand: 'NovaStar', model: 'VX400 / MCTRL660', maxPx: 2600000, ports: 4, pxPort8: 650000, pxPort10: 320000, inputs: 'HDMI 1.3 ×2, DVI, 3G-SDI, Fiber', backup: true },
-  { id: 'ctrl_vx600', brand: 'NovaStar', model: 'VX600', maxPx: 3900000, ports: 6, pxPort8: 650000, pxPort10: 320000, inputs: 'HDMI 1.3 ×2, DVI, 3G-SDI, OPT×2', backup: true },
-  { id: 'ctrl_vx1000', brand: 'NovaStar', model: 'VX1000', maxPx: 6500000, ports: 10, pxPort8: 650000, pxPort10: 320000, inputs: 'HDMI 1.4, DVI, 3G-SDI, 10G OPT×2', backup: true },
-  { id: 'ctrl_mctrl4k', brand: 'NovaStar', model: 'MCTRL4K / H2 Series', maxPx: 8847360, ports: 16, pxPort8: 650000, pxPort10: 320000, inputs: 'HDMI 2.0, DP 1.2, 12G-SDI, OPT×4', backup: true },
+  { id: 'ctrl_tb30', brand: 'NovaStar', model: 'TB30', role: 'Async Multimedia Player', maxPx: 650000, ports: 1, pxPort8: 650000, pxPort10: 320000, inputs: 'HDMI Out / USB / Wi-Fi / LAN', backup: false, series: 'async' },
+  { id: 'ctrl_tb60', brand: 'NovaStar', model: 'TB60', role: 'Dual-Mode Sync/Async Player', maxPx: 2300000, ports: 4, pxPort8: 650000, pxPort10: 320000, inputs: 'HDMI Loop / USB / Wi-Fi / 4G opt', backup: false, series: 'async' },
+  { id: 'ctrl_vx400', brand: 'NovaStar', model: 'VX400 / MCTRL660', role: 'All-in-One Video Processor', maxPx: 2600000, ports: 4, pxPort8: 650000, pxPort10: 320000, inputs: 'HDMI 1.3 ×2, DVI, 3G-SDI, Fiber', backup: true, series: 'sync' },
+  { id: 'ctrl_vx600', brand: 'NovaStar', model: 'VX600', role: 'Mid-Scale Live Processor', maxPx: 3900000, ports: 6, pxPort8: 650000, pxPort10: 320000, inputs: 'HDMI 1.3 ×2, DVI, 3G-SDI, OPT×2', backup: true, series: 'sync' },
+  { id: 'ctrl_vx1000', brand: 'NovaStar', model: 'VX1000', role: 'Pro Broadcast Processor', maxPx: 6500000, ports: 10, pxPort8: 650000, pxPort10: 320000, inputs: 'HDMI 1.4, DVI, 3G-SDI, 10G OPT×2', backup: true, series: 'sync' },
+  { id: 'ctrl_mctrl4k', brand: 'NovaStar', model: 'MCTRL4K / H2 Series', role: '4K HDR Master Controller', maxPx: 8847360, ports: 16, pxPort8: 650000, pxPort10: 320000, inputs: 'HDMI 2.0, DP 1.2, 12G-SDI, OPT×4', backup: true, series: 'sync' },
 ];
+
+export const CONTROLLER_ECOSYSTEMS = {
+  NOVASTAR: {
+    key: 'NOVASTAR',
+    label: 'NovaStar',
+    controllers: CONTROLLERS,
+    receivingCard: {
+      model: 'MRV416-N',
+      brand: 'NovaStar',
+      maxW: 160,
+      maxH: 640,
+      hub75Ports: 16,
+      capacityLabel: '160×640 px (16× HUB75E)',
+    },
+    software: [
+      { name: 'NovaLCT', role: 'Setup & Calibration' },
+      { name: 'VNNOX', role: 'Cloud Management' },
+    ],
+    asyncSoftware: { name: 'ViPlex Express', role: 'Async Publishing' },
+  },
+  HUIDU: {
+    key: 'HUIDU',
+    label: 'Huidu',
+    controllers: [
+      { id: 'ctrl_hd_a4l', brand: 'Huidu', model: 'HD-A4L', role: 'Async Cloud Box', maxPx: 655360, ports: 1, pxPort8: 655360, pxPort10: 320000, inputs: 'HDMI Out / USB / Wi-Fi / LAN', backup: false, series: 'async' },
+      { id: 'ctrl_hd_a5l', brand: 'Huidu', model: 'HD-A5L', role: 'Dual-Mode Sync/Async Box', maxPx: 1300000, ports: 2, pxPort8: 650000, pxPort10: 320000, inputs: 'HDMI In/Out / USB / Wi-Fi / 4G opt', backup: false, series: 'async' },
+      { id: 'ctrl_hd_a6l', brand: 'Huidu', model: 'HD-A6L', role: '4K Dual-Mode Player', maxPx: 2300000, ports: 4, pxPort8: 650000, pxPort10: 320000, inputs: 'HDMI In/Out / 4K Decode / Wi-Fi', backup: false, series: 'async' },
+      { id: 'ctrl_hd_vp620', brand: 'Huidu', model: 'HD-VP620', role: 'All-in-One Video Processor', maxPx: 3900000, ports: 6, pxPort8: 650000, pxPort10: 320000, inputs: 'HDMI ×2, DVI, VGA, Audio, OPT', backup: true, series: 'sync' },
+      { id: 'ctrl_hd_vp1020', brand: 'Huidu', model: 'HD-VP1020', role: 'Pro Video Processor', maxPx: 6500000, ports: 10, pxPort8: 650000, pxPort10: 320000, inputs: 'HDMI 2.0, DP, DVI ×2, SDI opt', backup: true, series: 'sync' },
+      { id: 'ctrl_hd_vp1640a', brand: 'Huidu', model: 'HD-VP1640A', role: '4K Master Processor', maxPx: 10400000, ports: 16, pxPort8: 650000, pxPort10: 320000, inputs: 'HDMI 2.0 ×2, DP 1.2, 12G-SDI opt', backup: true, series: 'sync' },
+    ],
+    receivingCard: {
+      model: 'R512T',
+      brand: 'Huidu',
+      maxW: 256,
+      maxH: 512,
+      hub75Ports: 12,
+      capacityLabel: '256×512 px (12× HUB75E)',
+    },
+    software: [
+      { name: 'HDPlayer', role: 'Setup & Playlist' },
+      { name: 'XiaoHui Cloud', role: 'Cloud Management' },
+    ],
+    asyncSoftware: { name: 'HDSet', role: 'Screen Config' },
+  },
+};
 
 export const STRUCTURAL_METALS = [
   { id: 'metal_ss304', name: 'Stainless Steel 304 / 316 (Fasteners)', shortName: 'SS304/316', corrosionScore: 99, weightScore: 40, strengthScore: 99, costIndex: '$$$$', profile: 'M10/M12 Hex Bolts, Expansion Anchors, Z-Clips' },

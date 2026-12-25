@@ -38,6 +38,7 @@ const DEFAULT_STATE = {
     env: 'OUTDOOR',
     mounting: 'WALL_MOUNT',
     structureOverrideId: '',
+    controllerBrand: 'NOVASTAR',
     unit: 'ft',
     width: 12,
     height: 8,
@@ -634,6 +635,8 @@ function buildCalcOutputsHtml(r) {
       </div>
     </div>
 
+    ${buildProjectSolutionHtml(r)}
+
     <!-- Structural Material Scores -->
     <div class="card">
       <div class="card-header">
@@ -663,6 +666,98 @@ function buildCalcOutputsHtml(r) {
             </div>
           </div>
         `).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function getBomIconSvg(icon) {
+  switch (icon) {
+    case 'cable':
+      return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 19a1 1 0 0 1-1-1v-2a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2a1 1 0 0 1-1 1z"/><path d="M17 21v-2"/><path d="M19 14V6.5a1 1 0 0 0-7 0v11a1 1 0 0 1-7 0V10"/><path d="M21 21v-2"/><path d="M3 5V3"/><path d="M4 10a2 2 0 0 1-2-2V6a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2a2 2 0 0 1-2 2z"/><path d="M7 5V3"/></svg>';
+    case 'link':
+      return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>';
+    case 'ribbon':
+      return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="12" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="3" y1="14" x2="21" y2="14"/></svg>';
+    case 'magnet':
+      return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15-4-4 6.75-6.77a7.79 7.79 0 0 1 11 11L13 22l-4-4 6.39-6.36a2.14 2.14 0 0 0-3-3L6 15"/><path d="m5 8 4 4"/><path d="m12 15 4 4"/></svg>';
+    case 'bolt':
+    default:
+      return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>';
+  }
+}
+
+function buildProjectSolutionHtml(r) {
+  const ps = r.projectSolution;
+  if (!ps) return '';
+  const maxPxM = f2(ps.controller.maxPx / 1e6);
+  const usedPxM = f2(r.totalPixels / 1e6);
+  const ctrlTitle = `${ps.controllerQty > 1 ? `${ps.controllerQty}× ` : ''}${ps.controller.brand} ${ps.controller.model}`;
+  return `
+    <!-- Project Solution & BOM Details (VNNOX Care Inspired) -->
+    <div class="card accent-cyan" id="project-solution-card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Project Solution &amp; BOM Details</h2>
+          <p class="card-sub">Controller, receiving cards, cabling &amp; cloud software stack</p>
+        </div>
+        <span class="badge ${ps.exceedsSingleController ? 'amber' : 'green'}">${esc(ps.brandLabel.toUpperCase())}</span>
+      </div>
+
+      <div class="segmented" role="group" aria-label="Controller Brand Ecosystem">
+        <button type="button" data-ctrl-brand="NOVASTAR" class="${ps.brandKey === 'NOVASTAR' ? 'active' : ''}">NovaStar</button>
+        <button type="button" data-ctrl-brand="HUIDU" class="${ps.brandKey === 'HUIDU' ? 'active' : ''}">Huidu</button>
+      </div>
+
+      <div class="ps-hw-grid">
+        <div class="ps-hw-box">
+          <div class="ps-hw-kicker">CONTROLLER RECOMMENDATION</div>
+          <div class="ps-hw-title">${esc(ctrlTitle)}</div>
+          <div class="ps-hw-sub">${esc(ps.controller.role)} • ${ps.controller.ports} ports${ps.altController ? ` • Alt: ${esc(ps.altController.model)}` : ''}</div>
+          <div class="ps-cap-meta">
+            <span>Load: <strong>${usedPxM}M</strong> / ${maxPxM}M px${ps.controllerQty > 1 ? ` ×${ps.controllerQty}` : ''}</span>
+            <span class="mono" style="color:${ps.controllerUtilPct > 90 ? 'var(--amber)' : 'var(--green)'};">${ps.controllerUtilPct}%</span>
+          </div>
+          <div class="score-track"><div class="score-fill ${ps.controllerUtilPct > 90 ? '' : 'top'}" style="width:${ps.controllerUtilPct}%;"></div></div>
+          <div class="ps-hw-foot">Inputs: ${esc(ps.controller.inputs)}</div>
+        </div>
+
+        <div class="ps-hw-box">
+          <div class="ps-hw-kicker">RECEIVING CARDS</div>
+          <div class="ps-hw-title">${ps.rxCardCount}× ${esc(ps.rxCard.brand)} ${esc(ps.rxCard.model)}</div>
+          <div class="ps-hw-sub">Per-card capacity: ${esc(ps.rxCard.capacityLabel)}</div>
+          <div class="spec-list" style="margin-top:6px;">
+            <div class="spec-row"><span class="spec-k">Wiring Groups</span><span class="spec-v">${ps.rxColsGroups}W × ${ps.rxRowsGroups}H (${ps.rxByCapacity})</span></div>
+            <div class="spec-row"><span class="spec-k">HUB75E Limit</span><span class="spec-v">${ps.rxByHubPorts} min (${r.totalModules} mods)</span></div>
+            <div class="spec-row"><span class="spec-k">Basis</span><span class="spec-v" style="font-size:10.5px;">${esc(ps.rxNote)}</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="ps-section-label">ACCESSORIES &amp; CABLING BOM</div>
+      <div class="bom-grid">
+        ${ps.bomItems.map((item) => `
+          <div class="bom-card">
+            <div class="bom-icon">${getBomIconSvg(item.icon)}</div>
+            <div class="bom-info">
+              <div class="bom-qty">${item.qty} <small>pcs</small></div>
+              <div class="bom-name">${esc(item.label)}</div>
+              <div class="bom-note">${esc(item.note)}</div>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+
+      <div class="ps-software-row">
+        <span class="ps-section-label" style="margin:0;">SOFTWARE STACK</span>
+        <div class="chip-row" style="gap:6px;">
+          ${ps.softwareStack.map((sw) => `
+            <span class="sw-badge" title="${esc(sw.role)}">
+              <strong>${esc(sw.name)}</strong>
+              <small>${esc(sw.role)}</small>
+            </span>
+          `).join('')}
+        </div>
       </div>
     </div>
   `;
@@ -727,6 +822,14 @@ function bindDynamicOutputEvents() {
   });
   document.getElementById('btn-quick-jump-quote')?.addEventListener('click', () => {
     document.getElementById('quote-export-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+
+  document.querySelectorAll('[data-ctrl-brand]').forEach((el) => {
+    el.addEventListener('click', () => {
+      state.input.controllerBrand = el.dataset.ctrlBrand === 'HUIDU' ? 'HUIDU' : 'NOVASTAR';
+      saveState();
+      updateCalcLiveOutputs();
+    });
   });
 
   document.querySelectorAll('[data-struct-id]').forEach((el) => {
@@ -1570,6 +1673,25 @@ function renderPrintQuote(r, q) {
         : buildCabinetGridSvg(r.cabinet.cabCols, r.cabinet.cabRows, 96, 48, r.cabinet.spec.w, r.cabinet.spec.h, false)}</div>
     </div>
 
+    ${r.projectSolution ? (() => {
+      const ps = r.projectSolution;
+      const ctrlLabel = `${ps.controllerQty > 1 ? `${ps.controllerQty}× ` : ''}${ps.controller.brand} ${ps.controller.model}`;
+      return `
+        <div class="pq-box" style="margin-bottom:8px;">
+          <h3>Project Solution &amp; BOM Details (${esc(ps.brandLabel)} • ${ps.softwareStack.map((s) => esc(s.name)).join(' / ')})</h3>
+          <div class="pq-bom-top">
+            <div><strong>Controller:</strong> ${esc(ctrlLabel)} <span style="color:#475569;">(Max ${f2(ps.controller.maxPx / 1e6)}M px, ${ps.controller.ports} ports)</span></div>
+            <div><strong>RX Cards:</strong> ${ps.rxCardCount}× ${esc(ps.rxCard.model)} <span style="color:#475569;">(${esc(ps.rxCard.capacityLabel)})</span></div>
+          </div>
+          <div class="pq-bom-grid">
+            ${ps.bomItems.map((it) => `
+              <div class="pq-bom-item"><strong>${it.qty}×</strong> ${esc(it.label)}<br/><span style="color:#64748B;font-size:8px;">${esc(it.note)}</span></div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    })() : ''}
+
     <div class="pq-box" style="margin-bottom:10px;">
       <h3>Recommended Field Spares Kit (${esc(r.spares.scaleNote)})</h3>
       <div class="pq-rows" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px 10px;font-size:10px;">
@@ -1855,7 +1977,10 @@ async function exportQuoteHtml() {
     .pq-row { display: flex; justify-content: space-between; padding: 2.5px 0; border-bottom: 1px dotted #E2E8F0; font-size: 10px; }
     .pq-row:last-child { border-bottom: none; }
     .pq-row strong { font-family: ui-monospace, monospace; }
-    .pq-strip { display: flex; justify-content: space-between; align-items: center; gap: 10px; background: #FFFBEB; border: 1px solid #F59E0B; border-radius: 6px; padding: 8px 12px; margin-bottom: 10px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .pq-strip { display: flex; justify-content: space-between; align-items: center; gap: 10px; background: #FFFBEB; border: 1px solid #F59E0B; border-radius: 6px; padding: 8px 12px; margin-bottom: 8px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .pq-bom-top { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; padding: 6px 10px; border-bottom: 1px dotted #CBD5E1; font-size: 9.5px; }
+    .pq-bom-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; padding: 6px 10px; }
+    .pq-bom-item { background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 4px; padding: 4px 6px; font-size: 8.8px; line-height: 1.25; }
     .pq-total { display: flex; justify-content: space-between; align-items: center; background: #ECFDF5; border: 1px solid #059669; color: #065F46; padding: 8px 12px; border-radius: 6px; font-size: 13px; font-weight: 800; margin-top: 6px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     .pq-footer { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 14px; padding-top: 8px; border-top: 1px solid #CBD5E1; font-size: 9.5px; color: #475569; }
     .pq-disclaimer { color: #B45309; font-weight: 700; margin: 4px 0; }

@@ -1,12 +1,17 @@
 package com.example.engine
 
+import com.example.model.BomLineItem
 import com.example.model.CabinetRecommendation
 import com.example.model.CabinetSpec
+import com.example.model.ControllerBrand
 import com.example.model.ElectricityReport
 import com.example.model.LengthUnit
 import com.example.model.MetalComparisonRow
 import com.example.model.MountingType
 import com.example.model.PowerResourceReport
+import com.example.model.ProjectSolutionBom
+import com.example.model.ReceivingCardSpec
+import com.example.model.SoftwareBadge
 import com.example.model.SparePartsRecommendation
 import com.example.model.SparesOverride
 import com.example.model.SparesPreset
@@ -341,6 +346,100 @@ object HardwareCalculatorEngine {
             warnings = warnings,
         )
 
+        // ── PROJECT SOLUTION & BOM DETAILS (VNNOX / XIAOHUI STYLE) ────────────
+        val preferSync = input.mountingType == MountingType.TRUSS_HANGING || pitchSpec?.isRental == true
+        val ctrlList = if (input.controllerBrand == ControllerBrand.HUIDU) {
+            HardwareCoreEngine.huiduControllers
+        } else {
+            HardwareCoreEngine.controllers
+        }
+        val eligibleCtrls = ctrlList.filter { it.ethernetPorts >= wiring.ethernetPortsPrimary && it.maxPixelsTotal >= totalPixels }
+        val pickedCtrl = eligibleCtrls.firstOrNull { ctrl ->
+            if (preferSync) ctrl.redundancySupport else true
+        } ?: eligibleCtrls.firstOrNull() ?: ctrlList.last()
+        val altCtrl = ctrlList.firstOrNull {
+            it.id != pickedCtrl.id && it.maxPixelsTotal >= totalPixels && it.ethernetPorts >= wiring.ethernetPortsPrimary && it.redundancySupport != pickedCtrl.redundancySupport
+        } ?: ctrlList.firstOrNull { it.id != pickedCtrl.id && it.maxPixelsTotal > pickedCtrl.maxPixelsTotal }
+        val exceedsSingle = totalPixels > pickedCtrl.maxPixelsTotal || wiring.ethernetPortsPrimary > pickedCtrl.ethernetPorts
+        val ctrlQty = if (exceedsSingle) {
+            max(
+                ceil(totalPixels.toDouble() / pickedCtrl.maxPixelsTotal.coerceAtLeast(1)).toInt(),
+                ceil(wiring.ethernetPortsPrimary.toDouble() / pickedCtrl.ethernetPorts.coerceAtLeast(1)).toInt(),
+            )
+        } else 1
+        val ctrlUtilPct = ((totalPixels.toDouble() / (pickedCtrl.maxPixelsTotal.toLong() * ctrlQty).coerceAtLeast(1L)) * 100.0).roundToInt().coerceIn(0, 100)
+
+        val rxSpec = if (input.controllerBrand == ControllerBrand.HUIDU) {
+            ReceivingCardSpec("Huidu", "R512T", 256, 512, 12)
+        } else {
+            ReceivingCardSpec("NovaStar", "MRV416-N", 160, 640, 16)
+        }
+        val rxColsGroups = max(1, ceil(totalResW.toDouble() / rxSpec.maxWidthPx).toInt())
+        val rxRowsGroups = max(1, ceil(totalResH.toDouble() / rxSpec.maxHeightPx).toInt())
+        val rxByCapacity = rxColsGroups * rxRowsGroups
+        val rxByHubPorts = max(1, ceil(totalModules.toDouble() / rxSpec.hub75Ports).toInt())
+        var rxCount = max(rxByCapacity, rxByHubPorts)
+        val rxBasisNote = if (isMagneticFrame) {
+            "${rxColsGroups}W×${rxRowsGroups}H cap groups (${rxSpec.maxWidthPx}×${rxSpec.maxHeightPx}px), ${rxSpec.hub75Ports} HUB75/card"
+        } else {
+            val cabResW = cabinetRec.modulesPerCabinetW * modResW
+            val cabResH = cabinetRec.modulesPerCabinetH * modResH
+            val cardsPerCab = max(1, ceil(cabResW.toDouble() / rxSpec.maxWidthPx).toInt() * ceil(cabResH.toDouble() / rxSpec.maxHeightPx).toInt())
+            rxCount = max(rxCount, cabinetRec.totalCabinets * cardsPerCab)
+            "${cabinetRec.totalCabinets} cabs × $cardsPerCab/cab (max ${rxSpec.maxWidthPx}×${rxSpec.maxHeightPx}px/card)"
+        }
+
+        val longEthCount = max(1, wiring.ethernetPortsPrimary)
+        val shortEthCount = max(0, rxCount - longEthCount)
+        val frcCount = totalModules
+        val dcPeakWithHeadroomW = (totalModules * modPowerW) * 1.20
+        val smpsBomCount = max(1, ceil(dcPeakWithHeadroomW / smpsUnitWatts.coerceAtLeast(1.0)).toInt())
+        val swStack = if (input.controllerBrand == ControllerBrand.HUIDU) {
+            buildList {
+                add(SoftwareBadge("HDPlayer", "Setup & Playlist"))
+                add(SoftwareBadge("XiaoHui Cloud", "Cloud Management"))
+                if (!pickedCtrl.redundancySupport) add(SoftwareBadge("HDSet", "Screen Config"))
+            }
+        } else {
+            buildList {
+                add(SoftwareBadge("NovaLCT", "Setup & Calibration"))
+                add(SoftwareBadge("VNNOX", "Cloud Management"))
+                if (!pickedCtrl.redundancySupport) add(SoftwareBadge("ViPlex Express", "Async Publishing"))
+            }
+        }
+        val bomItems = buildList {
+            add(BomLineItem("long_eth", "Long Ethernet Cables", longEthCount, if (wiring.needsFiberConverter) "Fiber + Cat6 main runs" else "Controller → screen data runs"))
+            add(BomLineItem("short_eth", "Short Ethernet Jumpers", shortEthCount, "Receiving card inter-connects"))
+            add(BomLineItem("frc", "Flat Ribbon Cables (FRC)", frcCount, "1 × total modules (HUB75)"))
+            if (isMagneticFrame) {
+                add(BomLineItem("magnets", "Magnetic Pillars", totalModules * 4, "4 × total modules (M4/M6)"))
+            }
+            add(BomLineItem("smps_bom", "SMPS Power Supplies", smpsBomCount, "${format1(dcPeakWithHeadroomW / 1000.0)} kW w/ +20% headroom (${format0(smpsUnitWatts)}W)"))
+        }
+        val projectSolution = ProjectSolutionBom(
+            brand = input.controllerBrand,
+            controller = pickedCtrl,
+            controllerQty = ctrlQty,
+            controllerUtilPct = ctrlUtilPct,
+            exceedsSingleController = exceedsSingle,
+            altController = altCtrl,
+            receivingCard = rxSpec,
+            receivingCardCount = rxCount,
+            rxColsGroups = rxColsGroups,
+            rxRowsGroups = rxRowsGroups,
+            rxByCapacity = rxByCapacity,
+            rxByHubPorts = rxByHubPorts,
+            rxBasisNote = rxBasisNote,
+            longEthernetCount = longEthCount,
+            shortEthernetCount = shortEthCount,
+            frcCount = frcCount,
+            magneticPillarsCount = if (isMagneticFrame) totalModules * 4 else 0,
+            smpsBomCount = smpsBomCount,
+            peakDcWithHeadroomKw = dcPeakWithHeadroomW / 1000.0,
+            softwareStack = swStack,
+            bomItems = bomItems,
+        )
+
         // ── STRUCTURAL METALLURGY (SS304/316, AL 6061, AL 6063, MS) ───────────
         val structure = recommendStructure(
             input = input,
@@ -434,6 +533,7 @@ object HardwareCalculatorEngine {
             powerResources = powerResources,
             structure = structure,
             spares = spares,
+            projectSolution = projectSolution,
             warnings = warnings,
         )
     }
@@ -900,6 +1000,13 @@ object HardwareCalculatorEngine {
             appendLine("• Main AC Cable: ${r.wiring.mainAcSpecLabel} (Drop: ${format1(r.wiring.mainAcVoltageDropPct)}%)")
             appendLine("• SMPS: ${r.powerResources.smpsCountRequired}× ${r.powerResources.smpsLabel}")
             appendLine("• Data: ${r.wiring.dataCableSpec} • ${r.wiring.recommendedController.brand} ${r.wiring.recommendedController.model}")
+            appendLine()
+            val ps = r.projectSolution
+            appendLine("[PROJECT SOLUTION & BOM (${ps.brand.label.uppercase()})]")
+            appendLine("• Controller: ${if (ps.controllerQty > 1) "${ps.controllerQty}× " else ""}${ps.controller.brand} ${ps.controller.model} (max ${format2(ps.controller.maxPixelsTotal / 1_000_000.0)}M px)")
+            appendLine("• Receiving Cards: ${ps.receivingCardCount}× ${ps.receivingCard.brand} ${ps.receivingCard.model} (${ps.rxBasisNote})")
+            ps.bomItems.forEach { appendLine("• ${it.quantity}× ${it.label} (${it.note})") }
+            appendLine("• Software: ${ps.softwareStack.joinToString(" / ") { it.name }}")
             appendLine()
             appendLine("[STRUCTURAL METAL & SPARES]")
             appendLine("• Best Metal: ${r.structure.bestChoiceTitle} • ${r.structure.frameProfileSpec}")

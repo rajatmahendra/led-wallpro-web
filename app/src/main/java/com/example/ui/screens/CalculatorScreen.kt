@@ -122,6 +122,7 @@ fun CalculatorScreen(
     onUpdatePricing: ((QuotePricingInput) -> QuotePricingInput) -> Unit = {},
     onUpdateBrand: ((BrandProfile) -> BrandProfile) -> Unit = {},
     onSelectStructureMetal: (String?) -> Unit = {},
+    onSelectControllerBrand: (com.example.model.ControllerBrand) -> Unit = {},
     onBuildWhatsAppText: () -> String = { "" },
     modifier: Modifier = Modifier,
 ) {
@@ -689,6 +690,7 @@ fun CalculatorScreen(
                     onUpdatePricing = onUpdatePricing,
                     onUpdateBrand = onUpdateBrand,
                     onSelectStructureMetal = onSelectStructureMetal,
+                    onSelectControllerBrand = onSelectControllerBrand,
                     onBuildWhatsAppText = onBuildWhatsAppText,
                     modifier = Modifier.widthIn(max = 720.dp),
                 )

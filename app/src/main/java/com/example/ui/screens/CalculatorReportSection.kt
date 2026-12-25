@@ -61,6 +61,7 @@ fun CalculatorReportSection(
     onUpdatePricing: ((QuotePricingInput) -> QuotePricingInput) -> Unit = {},
     onUpdateBrand: ((BrandProfile) -> BrandProfile) -> Unit = {},
     onSelectStructureMetal: (String?) -> Unit = {},
+    onSelectControllerBrand: (com.example.model.ControllerBrand) -> Unit = {},
     onBuildWhatsAppText: () -> String = { "" },
     modifier: Modifier = Modifier,
 ) {
@@ -160,6 +161,12 @@ fun CalculatorReportSection(
                 SpecRow("Alternative Option", report.cabinet.alternative.name, useMono = false)
             }
         }
+
+        // 2B. PROJECT SOLUTION & BOM DETAILS (VNNOX / XIAOHUI INSPIRED)
+        ProjectSolutionBomCard(
+            report = report,
+            onSelectControllerBrand = onSelectControllerBrand,
+        )
 
         // 3. WIRE & DATA CABLE SIZING
         EngineeringCard {

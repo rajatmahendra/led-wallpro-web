@@ -311,6 +311,7 @@ private fun LEDWallProApp(
                             onUpdatePricing = viewModel::updateQuotePricing,
                             onUpdateBrand = viewModel::updateBrandProfile,
                             onSelectStructureMetal = viewModel::selectStructureMetal,
+                            onSelectControllerBrand = viewModel::selectControllerBrand,
                             onBuildWhatsAppText = viewModel::buildWhatsAppQuoteText,
                         )
 

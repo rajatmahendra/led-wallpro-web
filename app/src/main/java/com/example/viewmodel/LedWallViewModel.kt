@@ -455,6 +455,10 @@ class LedWallViewModel(application: Application) : AndroidViewModel(application)
         _calcInput.update { it.copy(structureOverrideMetalId = metalId) }
     }
 
+    fun selectControllerBrand(brand: com.example.model.ControllerBrand) {
+        _calcInput.update { it.copy(controllerBrand = brand) }
+    }
+
     fun buildWhatsAppQuoteText(): String = QuoteAndPdfEngine.buildWhatsAppSummary(
         report = calcReport.value,
         pricing = _quotePricing.value,

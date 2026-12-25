@@ -1,10 +1,16 @@
 package com.example.model
 
+enum class ControllerBrand(val label: String) {
+    NOVASTAR("NovaStar"),
+    HUIDU("Huidu"),
+}
+
 data class WallConfigInput(
     val buildName: String = "Main Stage LED Wall",
     val environment: WallEnvironment = WallEnvironment.OUTDOOR,
     val mountingType: MountingType = MountingType.WALL_MOUNT,
     val structureOverrideMetalId: String? = null, // null = Auto recommended; switching never changes quote price
+    val controllerBrand: ControllerBrand = ControllerBrand.NOVASTAR,
     val selectedPitchId: String = "p4_out",
     val useCustomModule: Boolean = false,
     val customModuleWidthMm: Double = 320.0,
@@ -77,6 +83,7 @@ data class WallEngineeringReport(
     val powerResources: PowerResourceReport,
     val structure: StructureRecommendation,
     val spares: SparePartsRecommendation,
+    val projectSolution: ProjectSolutionBom,
     val warnings: List<String>,
 )
 
@@ -174,4 +181,50 @@ data class SparePartsRecommendation(
     val moduleBinNote: String,
     val spareFastenerKitNote: String,
     val environmentScaleNote: String,
+)
+
+data class ReceivingCardSpec(
+    val brand: String,
+    val model: String,
+    val maxWidthPx: Int,
+    val maxHeightPx: Int,
+    val hub75Ports: Int,
+) {
+    val capacityLabel: String get() = "${maxWidthPx}×${maxHeightPx} px (${hub75Ports}× HUB75E)"
+}
+
+data class SoftwareBadge(
+    val name: String,
+    val role: String,
+)
+
+data class BomLineItem(
+    val key: String,
+    val label: String,
+    val quantity: Int,
+    val note: String,
+)
+
+data class ProjectSolutionBom(
+    val brand: ControllerBrand,
+    val controller: ControllerSpec,
+    val controllerQty: Int,
+    val controllerUtilPct: Int,
+    val exceedsSingleController: Boolean,
+    val altController: ControllerSpec?,
+    val receivingCard: ReceivingCardSpec,
+    val receivingCardCount: Int,
+    val rxColsGroups: Int,
+    val rxRowsGroups: Int,
+    val rxByCapacity: Int,
+    val rxByHubPorts: Int,
+    val rxBasisNote: String,
+    val longEthernetCount: Int,
+    val shortEthernetCount: Int,
+    val frcCount: Int,
+    val magneticPillarsCount: Int,
+    val smpsBomCount: Int,
+    val peakDcWithHeadroomKw: Double,
+    val softwareStack: List<SoftwareBadge>,
+    val bomItems: List<BomLineItem>,
 )

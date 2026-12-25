@@ -179,12 +179,19 @@ object QuoteAndPdfEngine {
                 appendLine("• Wind Load @${report.windSpeedKmh}km/h: ${f1(report.windLoadKn)} kN (${f0(report.windPressureNm2)} N/m²)")
             }
             appendLine()
-            appendLine("*3. Field Spares Kit Included*")
+            val ps = report.projectSolution
+            appendLine("*3. Project Solution & BOM (${ps.brand.label})*")
+            appendLine("• Controller: *${if (ps.controllerQty > 1) "${ps.controllerQty}× " else ""}${ps.controller.brand} ${ps.controller.model}* (max ${f2(ps.controller.maxPixelsTotal / 1_000_000.0)}M px)")
+            appendLine("• Receiving Cards: *${ps.receivingCardCount}× ${ps.receivingCard.model}* (${ps.rxBasisNote})")
+            ps.bomItems.forEach { appendLine("• ${it.quantity}× ${it.label} (${it.note})") }
+            appendLine("• Software: ${ps.softwareStack.joinToString(" / ") { it.name }}")
+            appendLine()
+            appendLine("*4. Field Spares Kit Included*")
             appendLine("• ${report.spares.spareModules}× LED Modules (same bin/batch)")
             appendLine("• ${report.spares.spareSmps}× SMPS • ${report.spares.spareReceiverCards}× Pre-flashed RX Cards")
             appendLine("• ${report.spares.spareHub75Ribbons}× HUB75 Ribbons • ${report.spares.spareCat6Cables}× Cat6 STP • ${report.spares.spareFastenerKits}× SS304/Sealant Kit")
             appendLine()
-            appendLine("*4. Commercial Summary (${quote.currency.label})*")
+            appendLine("*5. Commercial Summary (${quote.currency.label})*")
             if (pricing.isInternalView) {
                 appendLine("• Internal Base Cost: ${formatMoney(quote.totalInternalCost, quote.currency)}")
                 appendLine("• Target Margin (${f1(quote.marginPct)}%): ${formatMoney(quote.marginAmount, quote.currency)}")
@@ -320,17 +327,17 @@ object QuoteAndPdfEngine {
             fill.color = boxBg
             c.drawRoundRect(RectF(x, top, x + width, top + 20f), 6f, 6f, fill)
             c.drawText(heading, x + 10f, top + 13.5f, headP)
-            var ry = top + 34f
+            var ry = top + 31f
             rows.forEach { (k, v) ->
                 c.drawText(k, x + 10f, ry, mutedP)
                 val vp = Paint(bodyBoldP).apply { textAlign = Paint.Align.RIGHT }
                 c.drawText(v.take(36), x + width - 10f, ry, vp)
-                ry += 14.5f
+                ry += 13.0f
             }
         }
 
         drawSectionBox(
-            28f, y, 262f, 146f, if (report.cabinet.isMagneticFrame) "DISPLAY MATRIX & MAGNETIC MS FRAME" else "DISPLAY MATRIX, CABINET & VIEWING",
+            28f, y, 262f, 128f, if (report.cabinet.isMagneticFrame) "DISPLAY MATRIX & MAGNETIC MS FRAME" else "DISPLAY MATRIX, CABINET & VIEWING",
             listOf(
                 "Wall Size (ft)" to "${f2(report.exactWidthFeet)} × ${f2(report.exactHeightFeet)} ft",
                 "Wall Size (m)" to "${f2(report.exactWidthMeters)} × ${f2(report.exactHeightMeters)} m",
@@ -342,24 +349,24 @@ object QuoteAndPdfEngine {
             ),
         )
         drawSectionBox(
-            305f, y, 262f, 146f, "ELECTRICAL, WIRING & METAL",
+            305f, y, 262f, 128f, "ELECTRICAL, WIRING & METAL",
             listOf(
                 "Peak / Avg Load" to "${f2(report.electricity.peakPowerKw)} kW / ${f2(report.electricity.averagePowerKw)} kW",
                 "Main / Branch MCB" to "${report.powerResources.mainBreakerLabel.take(20)} / ${report.wiring.branchCircuitsCount}×",
                 "SMPS Units" to "${report.powerResources.smpsCountRequired}× ${report.powerResources.smpsLabel.substringBefore(" ")}A (${report.powerResources.generatorKvaRecommended}kVA DG)",
                 "Main AC Feeder" to "${f1(report.wiring.mainAcCableMm2)}mm² (${report.wiring.mainAcAwg}) Cu",
                 "DC 5V / Drop" to "${f1(report.wiring.dcJumperCableMm2)}mm² • ΔV ${f2(report.wiring.dcVoltageDropVolts)}V",
-                "Data / Controller" to "${report.wiring.ethernetPortsPrimary} port • ${report.wiring.recommendedController.model}",
+                "Data / Controller" to "${report.wiring.ethernetPortsPrimary} port • ${report.projectSolution.controller.model}",
                 "Frame Metal" to "${report.structure.primaryMetal.shortName} • ${if (report.cabinet.isMagneticFrame) "Magnets" else if (report.input.isCoastalOrHighWind) "SS316" else "SS304"}",
             ),
         )
-        y += 156f
+        y += 136f
 
         // ── MINI CABINET / MAGNETIC MATRIX VISUAL & WIND STRIP ────────────────
         fill.color = Color.parseColor("#FFFBEB")
-        c.drawRoundRect(RectF(28f, y, 567f, y + 40f), 6f, 6f, fill)
+        c.drawRoundRect(RectF(28f, y, 567f, y + 38f), 6f, 6f, fill)
         val warnStroke = Paint(stroke).apply { color = Color.parseColor("#F59E0B") }
-        c.drawRoundRect(RectF(28f, y, 567f, y + 40f), 6f, 6f, warnStroke)
+        c.drawRoundRect(RectF(28f, y, 567f, y + 38f), 6f, 6f, warnStroke)
         val envSummary = if (report.windLoadKn > 0) {
             "Wind @${report.windSpeedKmh} km/h: ${f1(report.windLoadKn)} kN (${f0(report.windPressureNm2)} N/m²) • RH ${report.input.humidityPercent}% • ${report.perPhaseLoadHint}"
         } else {
@@ -408,35 +415,57 @@ object QuoteAndPdfEngine {
             val ly = gy0 + gr * cellH
             c.drawLine(gx0, ly, gx0 + gw, ly, gridStroke)
         }
-        y += 50f
+        y += 45f
+
+        // ── PROJECT SOLUTION & BOM DETAILS BOX ────────────────────────────────
+        val ps = report.projectSolution
+        val bomH = 68f
+        fill.color = Color.WHITE
+        c.drawRoundRect(RectF(28f, y, 567f, y + bomH), 6f, 6f, fill)
+        c.drawRoundRect(RectF(28f, y, 567f, y + bomH), 6f, 6f, stroke)
+        fill.color = boxBg
+        c.drawRoundRect(RectF(28f, y, 567f, y + 18f), 6f, 6f, fill)
+        val swNames = ps.softwareStack.joinToString(" / ") { it.name }
+        c.drawText("PROJECT SOLUTION & BOM (${ps.brand.label.uppercase()} • $swNames)", 38f, y + 12.2f, headP)
+        val ctrlLabel = "${if (ps.controllerQty > 1) "${ps.controllerQty}× " else ""}${ps.controller.brand} ${ps.controller.model} (max ${f2(ps.controller.maxPixelsTotal / 1_000_000.0)}M px)"
+        c.drawText("Controller: $ctrlLabel", 38f, y + 30.5f, bodyBoldP)
+        c.drawText("RX Cards: ${ps.receivingCardCount}× ${ps.receivingCard.model} (${ps.receivingCard.capacityLabel})", 305f, y + 30.5f, bodyBoldP)
+
+        val bomLine1 = ps.bomItems.take(3).joinToString("   •   ") { "${it.quantity}× ${it.label}" }
+        val bomLine2 = ps.bomItems.drop(3).joinToString("   •   ") { "${it.quantity}× ${it.label} (${it.note.take(28)})" }
+        c.drawText(bomLine1.take(98), 38f, y + 45.5f, Paint(bodyP).apply { textSize = 7.4f })
+        if (bomLine2.isNotBlank()) {
+            c.drawText(bomLine2.take(102), 38f, y + 58.5f, Paint(mutedP).apply { textSize = 7.0f })
+        }
+        y += bomH + 8f
 
         // ── SPARES KIT BOX ────────────────────────────────────────────────────
         fill.color = Color.WHITE
-        c.drawRoundRect(RectF(28f, y, 567f, y + 78f), 6f, 6f, fill)
-        c.drawRoundRect(RectF(28f, y, 567f, y + 78f), 6f, 6f, stroke)
+        c.drawRoundRect(RectF(28f, y, 567f, y + 66f), 6f, 6f, fill)
+        c.drawRoundRect(RectF(28f, y, 567f, y + 66f), 6f, 6f, stroke)
         fill.color = boxBg
-        c.drawRoundRect(RectF(28f, y, 567f, y + 20f), 6f, 6f, fill)
-        c.drawText("RECOMMENDED FIELD SPARES KIT (${report.spares.environmentScaleNote})", 38f, y + 13.5f, headP)
+        c.drawRoundRect(RectF(28f, y, 567f, y + 18f), 6f, 6f, fill)
+        c.drawText("RECOMMENDED FIELD SPARES KIT (${report.spares.environmentScaleNote})", 38f, y + 12.2f, headP)
 
-        c.drawText("• ${report.spares.spareModules}× LED Modules (same bin/batch)", 38f, y + 35f, bodyBoldP)
-        c.drawText("• ${report.spares.spareSmps}× SMPS Power Supplies", 240f, y + 35f, bodyBoldP)
-        c.drawText("• ${report.spares.spareReceiverCards}× Pre-flashed RX Cards", 405f, y + 35f, bodyBoldP)
-        c.drawText("• ${report.spares.spareHub75Ribbons}× HUB75 Ribbon Cables", 38f, y + 51f, bodyP)
-        c.drawText("• ${report.spares.spareCat6Cables}× Shielded Cat6 STP Cables", 240f, y + 51f, bodyP)
-        c.drawText("• ${report.spares.spareFastenerKits}× SS304 Fastener / Sealant Kit", 405f, y + 51f, bodyP)
-        c.drawText(report.spares.moduleBinNote, 38f, y + 68f, mutedP)
-        y += 92f
+        c.drawText("• ${report.spares.spareModules}× LED Modules (same bin/batch)", 38f, y + 30f, bodyBoldP)
+        c.drawText("• ${report.spares.spareSmps}× SMPS Power Supplies", 240f, y + 30f, bodyBoldP)
+        c.drawText("• ${report.spares.spareReceiverCards}× Pre-flashed RX Cards", 405f, y + 30f, bodyBoldP)
+        c.drawText("• ${report.spares.spareHub75Ribbons}× HUB75 Ribbon Cables", 38f, y + 43.5f, bodyP)
+        c.drawText("• ${report.spares.spareCat6Cables}× Shielded Cat6 STP Cables", 240f, y + 43.5f, bodyP)
+        c.drawText("• ${report.spares.spareFastenerKits}× SS304 Fastener / Sealant Kit", 405f, y + 43.5f, bodyP)
+        c.drawText(report.spares.moduleBinNote, 38f, y + 57f, mutedP)
+        y += 74f
 
         // ── PRICING TABLE (INR + GST + CONDITIONAL INTERNAL MARGIN) ───────────
-        val pricingHeight = if (pricing.isInternalView) 202f else 156f
+        val pricingHeight = if (pricing.isInternalView) 186f else 144f
         fill.color = Color.WHITE
         c.drawRoundRect(RectF(28f, y, 567f, y + pricingHeight), 6f, 6f, fill)
         c.drawRoundRect(RectF(28f, y, 567f, y + pricingHeight), 6f, 6f, stroke)
         fill.color = boxBg
-        c.drawRoundRect(RectF(28f, y, 567f, y + 22f), 6f, 6f, fill)
-        c.drawText("COMMERCIAL QUOTATION (${quote.currency.label} • HSN ${brand.hsnCode})", 38f, y + 14.5f, headP)
+        c.drawRoundRect(RectF(28f, y, 567f, y + 20f), 6f, 6f, fill)
+        c.drawText("COMMERCIAL QUOTATION (${quote.currency.label} • HSN ${brand.hsnCode})", 38f, y + 13.5f, headP)
 
-        var py = y + 38f
+        var py = y + 34f
         fun priceRow(label: String, valStr: String, bold: Boolean = false, colorOverride: Int? = null) {
             val lp = if (bold) Paint(bodyBoldP) else Paint(bodyP)
             val vp = Paint(lp).apply { textAlign = Paint.Align.RIGHT }
@@ -446,7 +475,7 @@ object QuoteAndPdfEngine {
             }
             c.drawText(label, 38f, py, lp)
             c.drawText(valStr, 555f, py, vp)
-            py += 16f
+            py += 14.5f
         }
 
         if (pricing.isInternalView) {

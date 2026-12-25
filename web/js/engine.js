@@ -4,6 +4,7 @@
 import {
   AC_SUPPLIES,
   CABINETS,
+  CONTROLLER_ECOSYSTEMS,
   CONTROLLERS,
   ENGINEERING_DISCLAIMER,
   LENGTH_UNITS,
@@ -342,11 +343,84 @@ export function calculateWall(input, sparesState) {
     ? `Balance ~${f1(peakKw / 3)} kW (${f1(ampsPerPhase)} A) evenly across R, Y, and B phases.`
     : `Single-phase load: ${f1(peakKw)} kW (${f1(ampsPerPhase)} A). Use dedicated breaker.`;
 
-  // Controller & Ports
+  // Controller, Receiving Cards & Project Solution BOM (NovaStar / Huidu)
+  const brandKey = input.controllerBrand === 'HUIDU' ? 'HUIDU' : 'NOVASTAR';
+  const eco = CONTROLLER_ECOSYSTEMS[brandKey] || CONTROLLER_ECOSYSTEMS.NOVASTAR;
   const ports8Bit = Math.max(1, Math.ceil(totalPixels / PX_PER_PORT_8BIT));
   const ports10Bit = Math.max(1, Math.ceil(totalPixels / PX_PER_PORT_10BIT));
-  const controller = CONTROLLERS.find((c) => c.ports >= ports8Bit && c.maxPx >= totalPixels) || CONTROLLERS[CONTROLLERS.length - 1];
+  const preferSync = input.mounting === 'TRUSS_HANGING' || Boolean(pitch && pitch.rental);
+  const eligibleCtrls = eco.controllers.filter((c) => c.ports >= ports8Bit && c.maxPx >= totalPixels);
+  let controller = eligibleCtrls.find((c) => (preferSync ? c.series === 'sync' : true)) || eligibleCtrls[0] || eco.controllers[eco.controllers.length - 1];
+  const altController = eco.controllers.find((c) => c.id !== controller.id && c.maxPx >= totalPixels && c.ports >= ports8Bit && c.series !== controller.series)
+    || eco.controllers.find((c) => c.id !== controller.id && c.maxPx > controller.maxPx)
+    || null;
+  const exceedsSingleController = totalPixels > controller.maxPx || ports8Bit > controller.ports;
+  const controllerQty = exceedsSingleController
+    ? Math.max(Math.ceil(totalPixels / Math.max(1, controller.maxPx)), Math.ceil(ports8Bit / Math.max(1, controller.ports)))
+    : 1;
+  const controllerUtilPct = Math.min(100, Math.round((totalPixels / Math.max(1, controller.maxPx * controllerQty)) * 100));
   const needsFiber = acRunM > 75 || ports8Bit > 8;
+
+  // Receiving card calculation based on total resolution, column/row wiring groups, HUB75E port limit & per-card capacity
+  const rxSpec = eco.receivingCard;
+  const rxColsGroups = Math.max(1, Math.ceil(totalResW / rxSpec.maxW));
+  const rxRowsGroups = Math.max(1, Math.ceil(totalResH / rxSpec.maxH));
+  const rxByCapacity = rxColsGroups * rxRowsGroups;
+  const rxByHubPorts = Math.max(1, Math.ceil(totalModules / rxSpec.hub75Ports));
+  let rxCardCount = Math.max(rxByCapacity, rxByHubPorts);
+  let rxNote = '';
+  if (isMagneticFrame) {
+    rxNote = `${rxColsGroups}W×${rxRowsGroups}H cap groups (${rxSpec.maxW}×${rxSpec.maxH}px), ${rxSpec.hub75Ports} HUB75/card`;
+  } else {
+    const cabResW = cabinet.modsPerCabW * modResW;
+    const cabResH = cabinet.modsPerCabH * modResH;
+    const cardsPerCab = Math.max(1, Math.ceil(cabResW / rxSpec.maxW) * Math.ceil(cabResH / rxSpec.maxH));
+    rxCardCount = Math.max(rxCardCount, cabinet.totalCabinets * cardsPerCab);
+    rxNote = `${cabinet.totalCabinets} cabs × ${cardsPerCab}/cab (max ${rxSpec.maxW}×${rxSpec.maxH}px/card)`;
+  }
+
+  // Accessories & Cabling BOM
+  const longEthCount = Math.max(1, ports8Bit);
+  const shortEthCount = Math.max(0, rxCardCount - longEthCount);
+  const frcCount = totalModules; // 1 × total modules
+  const peakDcWithHeadroomW = dcPeakW * 1.20;
+  const bomSmpsCount = Math.max(1, Math.ceil(peakDcWithHeadroomW / Math.max(1, smps.w)));
+  const softwareStack = controller.series === 'async' && eco.asyncSoftware
+    ? [...eco.software, eco.asyncSoftware]
+    : eco.software;
+
+  const projectSolution = {
+    brandKey,
+    brandLabel: eco.label,
+    controller,
+    controllerQty,
+    controllerUtilPct,
+    exceedsSingleController,
+    altController,
+    rxCard: rxSpec,
+    rxCardCount,
+    rxColsGroups,
+    rxRowsGroups,
+    rxByCapacity,
+    rxByHubPorts,
+    rxNote,
+    longEthCount,
+    shortEthCount,
+    frcCount,
+    magneticPillarsCount: isMagneticFrame ? magneticPillars : 0,
+    smpsBomCount: bomSmpsCount,
+    peakDcWithHeadroomKw: peakDcWithHeadroomW / 1000,
+    softwareStack,
+    bomItems: [
+      { key: 'long_eth', icon: 'cable', label: 'Long Ethernet Cables', qty: longEthCount, note: needsFiber ? 'Fiber + Cat6 main runs' : 'Controller → screen data runs' },
+      { key: 'short_eth', icon: 'link', label: 'Short Ethernet Jumpers', qty: shortEthCount, note: 'Receiving card inter-connects' },
+      { key: 'frc', icon: 'ribbon', label: 'Flat Ribbon Cables (FRC)', qty: frcCount, note: '1 × total modules (HUB75)' },
+      ...(isMagneticFrame
+        ? [{ key: 'magnets', icon: 'magnet', label: 'Magnetic Pillars', qty: magneticPillars, note: '4 × total modules (M4/M6)' }]
+        : []),
+      { key: 'smps_bom', icon: 'bolt', label: 'SMPS Power Supplies', qty: bomSmpsCount, note: `${f1(peakDcWithHeadroomW / 1000)} kW w/ +20% headroom (${f0(smps.w)}W)` },
+    ],
+  };
 
   // Structural Metal Scoring (SS304/316, Al Alloy 6061, Al Alloy 6063, Galvanized MS, Mild Steel)
   const recommendedId = (() => {
@@ -468,7 +542,7 @@ export function calculateWall(input, sparesState) {
     mainDropPct,
     perPhaseHint,
     dailyKwh, monthlyKwh, monthlyBillInr,
-    ports8Bit, ports10Bit, controller, needsFiber,
+    ports8Bit, ports10Bit, controller, needsFiber, projectSolution,
     dataCableLabel: needsFiber ? 'Single-Mode OS2 Fiber (10G SFP+) + Cat6 STP' : `Cat6 STP Shielded ${env === 'OUTDOOR' ? 'Outdoor UV' : 'FTP/STP'} (T568B, ≤80m)`,
     primaryMetal, metalScores, fastenerSpec,
     spares,
@@ -556,12 +630,24 @@ export function buildWhatsAppSummary(report, pricing, quote, brand, buildName) {
     lines.push(`• Wind Load @${report.windSpeedKmh}km/h: ${f1(report.windLoadKn)} kN (${f0(report.windPressureNm2)} N/m²)`);
   }
   lines.push('');
-  lines.push('*3. Recommended Field Spares Kit*');
+  if (report.projectSolution) {
+    const ps = report.projectSolution;
+    lines.push('');
+    lines.push(`*3. Project Solution & BOM (${ps.brandLabel})*`);
+    lines.push(`• Controller: *${ps.controllerQty > 1 ? `${ps.controllerQty}× ` : ''}${ps.controller.brand} ${ps.controller.model}* (max ${f2(ps.controller.maxPx / 1e6)}M px)`);
+    lines.push(`• Receiving Cards: *${ps.rxCardCount}× ${ps.rxCard.model}* (${ps.rxNote})`);
+    ps.bomItems.forEach((item) => {
+      lines.push(`• ${item.qty}× ${item.label} (${item.note})`);
+    });
+    lines.push(`• Software: ${ps.softwareStack.map((s) => s.name).join(' / ')}`);
+  }
+  lines.push('');
+  lines.push('*4. Recommended Field Spares Kit*');
   lines.push(`• ${report.spares.modules}× LED Modules (same bin/batch)`);
   lines.push(`• ${report.spares.smps}× SMPS • ${report.spares.rx}× Pre-flashed RX Cards`);
   lines.push(`• ${report.spares.hub75}× HUB75 Ribbons • ${report.spares.cat6}× Cat6 STP • ${report.spares.kits}× SS304/Sealant Kit`);
   lines.push('');
-  lines.push(`*4. Commercial Summary (${quote.currency})*`);
+  lines.push(`*5. Commercial Summary (${quote.currency})*`);
   if (pricing.isInternalView) {
     lines.push(`• Internal Base Cost: ${formatMoney(quote.internalTotal, quote.currency)}`);
     lines.push(`• Target Margin (${f1(quote.marginPct)}%): ${formatMoney(quote.margin, quote.currency)}`);
