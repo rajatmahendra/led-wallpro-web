@@ -250,6 +250,12 @@ fun ClientQuoteAndExportSection(
     }
 
     var costSqFtText by remember(pricing.costPerSqFtInr) { mutableStateOf(pricing.costPerSqFtInr.toInt().toString()) }
+    var sparesAllowanceText by remember { mutableStateOf(formatClean(pricing.sparesAllowanceInr)) }
+    androidx.compose.runtime.LaunchedEffect(pricing.sparesAllowanceInr) {
+        if (sparesAllowanceText.toDoubleOrNull() != pricing.sparesAllowanceInr) {
+            sparesAllowanceText = formatClean(pricing.sparesAllowanceInr)
+        }
+    }
     var marginText by remember(pricing.targetMarginPct) { mutableStateOf(formatClean(pricing.targetMarginPct)) }
     var gstText by remember(pricing.gstPct) { mutableStateOf(formatClean(pricing.gstPct)) }
 
@@ -378,6 +384,50 @@ fun ClientQuoteAndExportSection(
                         singleLine = true,
                         modifier = Modifier.weight(0.7f),
                     )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = sparesAllowanceText,
+                        onValueChange = { txt ->
+                            sparesAllowanceText = txt
+                            val parsed = if (txt.isBlank()) 0.0 else txt.toDoubleOrNull()
+                            if (parsed != null && parsed >= 0.0) {
+                                onUpdatePricing { it.copy(sparesAllowanceInr = parsed) }
+                            }
+                        },
+                        label = { Text("Spares Allowance (₹)") },
+                        placeholder = { Text("0 to exclude") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        textStyle = MonoMetricSmall,
+                        modifier = Modifier.weight(1f).testTag("spares_allowance_input"),
+                    )
+                    if (pricing.sparesAllowanceInr > 0.0) {
+                        OutlinedButton(
+                            onClick = {
+                                sparesAllowanceText = "0"
+                                onUpdatePricing { it.copy(sparesAllowanceInr = 0.0) }
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.testTag("spares_allowance_zero_button"),
+                        ) {
+                            Text("Exclude")
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                sparesAllowanceText = "18000"
+                                onUpdatePricing { it.copy(sparesAllowanceInr = 18000.0) }
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.testTag("spares_allowance_reset_button"),
+                        ) {
+                            Text("₹18k")
+                        }
+                    }
                 }
             }
 

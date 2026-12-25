@@ -426,6 +426,7 @@ function renderCalcTab(report, quote) {
           <div class="field"><label for="inp-struct-sqft">Struct ₹/ft²</label><input id="inp-struct-sqft" class="mono" type="number" value="${esc(state.pricing.structurePerSqFtInr)}" /></div>
           <div class="field"><label for="inp-proc-cost">Processor ₹</label><input id="inp-proc-cost" class="mono" type="number" value="${esc(state.pricing.processorInr)}" /></div>
           <div class="field"><label for="inp-inst-cost">Install ₹</label><input id="inp-inst-cost" class="mono" type="number" value="${esc(state.pricing.installInr)}" /></div>
+          <div class="field"><label for="inp-spares-cost">Spares ₹</label><input id="inp-spares-cost" class="mono" type="number" min="0" step="500" value="${esc(state.pricing.sparesInr)}" /></div>
           <div class="field"><label for="inp-margin">Margin %</label><input id="inp-margin" class="mono" type="number" step="0.5" value="${esc(state.pricing.marginPct)}" /></div>
           <div class="field"><label for="inp-gst">GST %</label><input id="inp-gst" class="mono" type="number" step="0.5" value="${esc(state.pricing.gstPct)}" /></div>
         </div>
@@ -615,6 +616,7 @@ function buildQuoteSummaryHtml(r, q) {
   return `
     <div class="spec-list">
       ${q.isInternalView ? `
+        <div class="spec-row"><span class="spec-k">Spares Allowance</span><span class="spec-v">${formatMoney(q.spr, q.currency)}</span></div>
         <div class="spec-row"><span class="spec-k">Internal Base Cost</span><span class="spec-v">${formatMoney(q.internalTotal, q.currency)}</span></div>
         <div class="spec-row"><span class="spec-k">Target Margin (${f1(q.marginPct)}%)</span><span class="spec-v" style="color:var(--amber);">${formatMoney(q.margin, q.currency)}</span></div>
       ` : ''}
@@ -681,7 +683,8 @@ function bindCalcEvents() {
   bindVal('inp-cost-sqft', (v) => { state.pricing.costPerSqFtInr = Number(v); });
   bindVal('inp-struct-sqft', (v) => { state.pricing.structurePerSqFtInr = Number(v); });
   bindVal('inp-proc-cost', (v) => { state.pricing.processorInr = Number(v); });
-  bindVal('inp-inst-cost', (v) => { state.pricing.installInr = Number(v); });
+  bindVal('inp-inst-cost', (v) => { state.pricing.installInr = Math.max(0, Number(v) || 0); });
+  bindVal('inp-spares-cost', (v) => { state.pricing.sparesInr = Math.max(0, Number(v) || 0); });
   bindVal('inp-margin', (v) => { state.pricing.marginPct = Number(v); });
   bindVal('inp-gst', (v) => { state.pricing.gstPct = Number(v); });
 
