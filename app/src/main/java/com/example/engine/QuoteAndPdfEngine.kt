@@ -3,12 +3,15 @@ package com.example.engine
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
+import com.example.R
 import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
@@ -188,7 +191,8 @@ object QuoteAndPdfEngine {
             appendLine("_${brand.gstNote} • Valid ${pricing.validityDays} days_")
             appendLine()
             appendLine("_${report.engineeringDisclaimer}_")
-            appendLine("${brand.phone} • ${brand.website}")
+            appendLine("GSTIN: ${brand.gstin} • ${brand.phone} • ${brand.website}")
+            appendLine("${brand.address}")
         }
     }
 
@@ -255,13 +259,25 @@ object QuoteAndPdfEngine {
 
         // ── HEADER BAR ────────────────────────────────────────────────────────
         fill.color = darkBg
-        c.drawRect(0f, 0f, pageW.toFloat(), 84f, fill)
+        c.drawRect(0f, 0f, pageW.toFloat(), 88f, fill)
         fill.color = cyan
-        c.drawRect(0f, 80f, pageW.toFloat(), 84f, fill)
+        c.drawRect(0f, 84f, pageW.toFloat(), 88f, fill)
 
-        c.drawText(brand.companyName.ifBlank { "LED WallPro" }, 28f, 34f, titleP)
-        c.drawText(brand.tagline, 28f, 49f, subP)
-        c.drawText("${brand.phone}  |  ${brand.email}  |  ${brand.website}", 28f, 64f, subP)
+        val logoBmp = runCatching {
+            BitmapFactory.decodeResource(context.resources, R.drawable.cms_logo)
+        }.getOrNull()
+        val textStartX = if (logoBmp != null) {
+            val dest = RectF(26f, 18f, 76f, 68f)
+            c.drawBitmap(logoBmp, null, dest, null)
+            86f
+        } else {
+            28f
+        }
+
+        c.drawText(brand.companyName.ifBlank { "LED WallPro" }, textStartX, 33f, titleP)
+        c.drawText(brand.tagline, textStartX, 47f, subP)
+        c.drawText("${brand.phone}  |  ${brand.website}  |  GSTIN: ${brand.gstin}", textStartX, 61f, subP)
+        c.drawText(brand.address.take(64), textStartX, 74f, Paint(subP).apply { textSize = 7.1f })
 
         // Badge on right
         val badgeText = if (pricing.isInternalView) "INTERNAL ESTIMATE" else "CLIENT QUOTATION"
@@ -441,8 +457,9 @@ object QuoteAndPdfEngine {
         c.drawLine(28f, footerTop, 567f, footerTop, stroke)
         c.drawText("Terms: Quote valid ${pricing.validityDays} days • ${brand.gstNote} • Subject to site survey verification.", 28f, footerTop + 16f, bodyP)
         c.drawText("${report.engineeringDisclaimer}", 28f, footerTop + 31f, Paint(bodyBoldP).apply { color = amber })
-        c.drawText("${brand.companyName}  •  ${brand.phone}  •  ${brand.email}  •  ${brand.website}", 28f, footerTop + 48f, mutedP)
-        c.drawText("Authorized Signatory: _______________________", 28f, footerTop + 72f, mutedP)
+        c.drawText("${brand.companyName}  •  GSTIN: ${brand.gstin}  •  ${brand.phone}  •  ${brand.website}", 28f, footerTop + 46f, mutedP)
+        c.drawText(brand.address.take(86), 28f, footerTop + 57f, Paint(mutedP).apply { textSize = 6.8f })
+        c.drawText("Authorized Signatory: _______________________", 28f, footerTop + 74f, mutedP)
 
         if (brand.showQrPlaceholder) {
             fill.color = boxBg
@@ -461,6 +478,79 @@ object QuoteAndPdfEngine {
         }
 
         doc.finishPage(page)
+
+        // ── OPTIONAL PAGE 2: MULTI-ANGLE 3D VISUAL PREVIEW ────────────────────
+        if (pricing.include3dViewsInQuote) {
+            val p2Info = PdfDocument.PageInfo.Builder(pageW, pageH, 2).create()
+            val p2 = doc.startPage(p2Info)
+            val c2 = p2.canvas
+
+            fill.color = darkBg
+            c2.drawRect(0f, 0f, pageW.toFloat(), 68f, fill)
+            fill.color = cyan
+            c2.drawRect(0f, 64f, pageW.toFloat(), 68f, fill)
+            val p2TitleX = if (logoBmp != null) {
+                c2.drawBitmap(logoBmp, null, RectF(26f, 12f, 68f, 54f), null)
+                78f
+            } else {
+                28f
+            }
+            c2.drawText("3D VISUAL PREVIEW — MULTI-ANGLE LAYOUT", p2TitleX, 32f, Paint(titleP).apply { textSize = 14f })
+            c2.drawText(
+                "${pricing.clientName} • ${f2(report.exactWidthFeet)}×${f2(report.exactHeightFeet)} ft • ${report.cabinet.cabinetCols}×${report.cabinet.cabinetRows} cabs • ${report.structure.primaryMetal.shortName}",
+                p2TitleX, 49f, subP,
+            )
+            c2.drawText("Ref: ${pricing.quoteRef}", 567f, 34f, Paint(refP))
+            c2.drawText("Page 2 of 2", 567f, 49f, Paint(refP))
+
+            val angles = Quote3DSnapshotRenderer.DEFAULT_QUOTE_ANGLES
+            val cardW = 262f
+            val cardH = 224f
+            val positions = listOf(
+                28f to 96f,
+                305f to 96f,
+                28f to 338f,
+                305f to 338f,
+            )
+            angles.forEachIndexed { idx, angle ->
+                val (bx, by) = positions[idx]
+                fill.color = Color.WHITE
+                c2.drawRoundRect(RectF(bx, by, bx + cardW, by + cardH), 8f, 8f, fill)
+                c2.drawRoundRect(RectF(bx, by, bx + cardW, by + cardH), 8f, 8f, stroke)
+
+                val bmp: Bitmap = Quote3DSnapshotRenderer.renderSnapshot(report, angle, 640, 380)
+                c2.drawBitmap(bmp, null, RectF(bx + 8f, by + 8f, bx + cardW - 8f, by + 168f), null)
+                bmp.recycle()
+
+                c2.drawText(angle.title, bx + 12f, by + 188f, headP)
+                c2.drawText(angle.subtitle, bx + 12f, by + 203f, mutedP)
+                val degP = Paint(mutedP).apply { textAlign = Paint.Align.RIGHT; color = cyan }
+                c2.drawText("${angle.yawDeg.toInt()}° / ${angle.pitchDeg.toInt()}°", bx + cardW - 12f, by + 188f, degP)
+            }
+
+            // Summary spec strip under 2x2 grid
+            val stripTop = 588f
+            fill.color = boxBg
+            c2.drawRoundRect(RectF(28f, stripTop, 567f, stripTop + 72f), 6f, 6f, fill)
+            c2.drawRoundRect(RectF(28f, stripTop, 567f, stripTop + 72f), 6f, 6f, stroke)
+            c2.drawText("3D CONFIGURATION NOTES", 40f, stripTop + 18f, headP)
+            c2.drawText(
+                "• Display: ${report.input.environment.label} $pitchLabel (${report.totalResW}×${report.totalResH} px)  •  Cabinets: ${report.cabinet.totalCabinets}× ${report.cabinet.recommended.name}",
+                40f, stripTop + 36f, bodyP,
+            )
+            c2.drawText(
+                "• Structure Metal: ${report.structure.primaryMetal.shortName} (${report.structure.frameProfileSpec.take(44)})  •  Est. Total Weight: ${f0(report.totalWeightKg)} kg",
+                40f, stripTop + 52f, bodyP,
+            )
+
+            // Footer on Page 2
+            c2.drawLine(28f, footerTop, 567f, footerTop, stroke)
+            c2.drawText(report.engineeringDisclaimer, 28f, footerTop + 20f, Paint(bodyBoldP).apply { color = amber })
+            c2.drawText("3D preview is indicative for client visualization; final bezel, cable routing & brackets follow approved shop drawings.", 28f, footerTop + 36f, mutedP)
+            c2.drawText("${brand.companyName}  •  GSTIN: ${brand.gstin}  •  ${brand.phone}  •  ${brand.website}", 28f, footerTop + 54f, mutedP)
+            doc.finishPage(p2)
+        }
+        logoBmp?.recycle()
 
         val dir = File(context.cacheDir, "quotes").apply { mkdirs() }
         val safeName = pricing.quoteRef.replace(Regex("[^A-Za-z0-9_-]"), "_")
@@ -486,7 +576,7 @@ object QuoteAndPdfEngine {
                 }
                 val info = PrintDocumentInfo.Builder(pdfFile.name)
                     .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
-                    .setPageCount(1)
+                    .setPageCount(PrintDocumentInfo.PAGE_COUNT_UNKNOWN)
                     .build()
                 callback?.onLayoutFinished(info, true)
             }

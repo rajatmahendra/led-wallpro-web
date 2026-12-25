@@ -310,6 +310,7 @@ private fun LEDWallProApp(
                             onResetSparesAuto = viewModel::resetSparesToAuto,
                             onUpdatePricing = viewModel::updateQuotePricing,
                             onUpdateBrand = viewModel::updateBrandProfile,
+                            onSelectStructureMetal = viewModel::selectStructureMetal,
                             onBuildWhatsAppText = viewModel::buildWhatsAppQuoteText,
                         )
 

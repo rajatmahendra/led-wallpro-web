@@ -4,6 +4,7 @@ data class WallConfigInput(
     val buildName: String = "Main Stage LED Wall",
     val environment: WallEnvironment = WallEnvironment.OUTDOOR,
     val mountingType: MountingType = MountingType.WALL_MOUNT,
+    val structureOverrideMetalId: String? = null, // null = Auto recommended; switching never changes quote price
     val selectedPitchId: String = "p4_out",
     val useCustomModule: Boolean = false,
     val customModuleWidthMm: Double = 320.0,

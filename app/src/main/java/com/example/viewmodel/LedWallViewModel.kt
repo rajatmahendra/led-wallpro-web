@@ -437,12 +437,19 @@ class LedWallViewModel(application: Application) : AndroidViewModel(application)
                 .putString("phone", updated.phone)
                 .putString("email", updated.email)
                 .putString("website", updated.website)
+                .putString("portal_url", updated.portalUrl)
+                .putString("address", updated.address)
+                .putString("gstin", updated.gstin)
                 .putString("gst_note", updated.gstNote)
                 .putString("hsn_code", updated.hsnCode)
                 .putBoolean("show_qr", updated.showQrPlaceholder)
                 .apply()
             updated
         }
+    }
+
+    fun selectStructureMetal(metalId: String?) {
+        _calcInput.update { it.copy(structureOverrideMetalId = metalId) }
     }
 
     fun buildWhatsAppQuoteText(): String = QuoteAndPdfEngine.buildWhatsAppSummary(
@@ -454,12 +461,18 @@ class LedWallViewModel(application: Application) : AndroidViewModel(application)
 
     private fun loadSavedBrandProfile(): BrandProfile {
         val d = BrandProfile()
+        val savedPhone = brandPrefs.getString("phone", d.phone) ?: d.phone
+        val savedEmail = brandPrefs.getString("email", d.email) ?: d.email
+        val savedWebsite = brandPrefs.getString("website", d.website) ?: d.website
         return BrandProfile(
             companyName = brandPrefs.getString("company_name", d.companyName) ?: d.companyName,
             tagline = brandPrefs.getString("tagline", d.tagline) ?: d.tagline,
-            phone = brandPrefs.getString("phone", d.phone) ?: d.phone,
-            email = brandPrefs.getString("email", d.email) ?: d.email,
-            website = brandPrefs.getString("website", d.website) ?: d.website,
+            phone = if (savedPhone.contains("98XXX")) d.phone else savedPhone,
+            email = if (savedEmail == "sales@connectmediasolutions.in") d.email else savedEmail,
+            website = if (savedWebsite == "calc.connectmediasolutions.in") d.website else savedWebsite,
+            portalUrl = brandPrefs.getString("portal_url", d.portalUrl) ?: d.portalUrl,
+            address = brandPrefs.getString("address", d.address) ?: d.address,
+            gstin = brandPrefs.getString("gstin", d.gstin) ?: d.gstin,
             gstNote = brandPrefs.getString("gst_note", d.gstNote) ?: d.gstNote,
             hsnCode = brandPrefs.getString("hsn_code", d.hsnCode) ?: d.hsnCode,
             showQrPlaceholder = brandPrefs.getBoolean("show_qr", d.showQrPlaceholder),

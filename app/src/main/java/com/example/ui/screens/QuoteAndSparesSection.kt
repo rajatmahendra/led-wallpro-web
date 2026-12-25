@@ -200,6 +200,7 @@ fun ClientQuoteAndExportSection(
     brand: BrandProfile,
     onUpdatePricing: ((QuotePricingInput) -> QuotePricingInput) -> Unit,
     onUpdateBrand: ((BrandProfile) -> BrandProfile) -> Unit,
+    onSelectStructureMetal: (String?) -> Unit = {},
     onBuildWhatsAppText: () -> String,
     modifier: Modifier = Modifier,
 ) {
@@ -328,6 +329,61 @@ fun ClientQuoteAndExportSection(
                         onCheckedChange = { show -> onUpdatePricing { it.copy(isInternalView = show) } },
                         modifier = Modifier.testTag("internal_margin_switch"),
                     )
+                }
+            }
+
+            // Optional 3D View Angles in PDF Quote
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Include 3D View Angles in PDF (Optional)", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "Adds Page 2 with Iso Front, Front, Side & Rear SMPS/RX renders",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = pricing.include3dViewsInQuote,
+                        onCheckedChange = { inc -> onUpdatePricing { it.copy(include3dViewsInQuote = inc) } },
+                        modifier = Modifier.testTag("include_3d_quote_switch"),
+                    )
+                }
+            }
+
+            // Structure Choice (Price Unchanged)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Quote Structure (${report.structure.primaryMetal.shortName} • Price Unchanged)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FilterChip(
+                        selected = report.input.structureOverrideMetalId == null,
+                        onClick = { onSelectStructureMetal(null) },
+                        label = { Text("Auto") },
+                    )
+                    report.structure.comparisonTable.forEach { row ->
+                        FilterChip(
+                            selected = report.input.structureOverrideMetalId == row.metal.id,
+                            onClick = { onSelectStructureMetal(row.metal.id) },
+                            label = { Text(row.metal.shortName) },
+                        )
+                    }
                 }
             }
 
@@ -637,8 +693,33 @@ fun ClientQuoteAndExportSection(
                     OutlinedTextField(
                         value = brand.website,
                         onValueChange = { v -> onUpdateBrand { it.copy(website = v) } },
-                        label = { Text("Portal / Website (QR Footer)") },
+                        label = { Text("Website Name") },
                         singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = brand.gstin,
+                            onValueChange = { v -> onUpdateBrand { it.copy(gstin = v) } },
+                            label = { Text("GSTIN") },
+                            singleLine = true,
+                            textStyle = MonoMetricSmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = brand.email,
+                            onValueChange = { v -> onUpdateBrand { it.copy(email = v) } },
+                            label = { Text("Email") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    OutlinedTextField(
+                        value = brand.address,
+                        onValueChange = { v -> onUpdateBrand { it.copy(address = v) } },
+                        label = { Text("Corporate Address") },
+                        singleLine = false,
+                        maxLines = 2,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(

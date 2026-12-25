@@ -306,26 +306,30 @@ export function calculateWall(input, sparesState) {
   const needsFiber = acRunM > 75 || ports8Bit > 8;
 
   // Structural Metal Scoring (SS304/316, Al Alloy 6061, Al Alloy 6063, Galvanized MS, Mild Steel)
-  const primaryId = (() => {
+  const recommendedId = (() => {
     if (input.mounting === 'TRUSS_HANGING') return 'metal_al6061';
     if (env === 'INDOOR' && totalWeightKg < 280) return 'metal_al6063';
     if (env === 'OUTDOOR' && input.isCoastal) return 'metal_al6061';
     if (env === 'OUTDOOR') return 'metal_hdg_ms';
     return 'metal_ms_painted';
   })();
+  const overrideId = input.structureOverrideId && STRUCTURAL_METALS.some((m) => m.id === input.structureOverrideId)
+    ? input.structureOverrideId
+    : '';
+  const primaryId = overrideId || recommendedId;
 
   const metalScores = STRUCTURAL_METALS.map((m) => {
     let score = 75;
     let verdict = '';
     if (m.id === 'metal_al6061') {
       score = input.mounting === 'TRUSS_HANGING' ? 98 : input.isCoastal ? 95 : input.isMonsoon && env === 'OUTDOOR' ? 90 : env === 'INDOOR' ? 88 : 82;
-      verdict = m.id === primaryId ? 'Best overall structural choice' : input.mounting === 'UNIPOLE' ? 'Top rust resistance, higher cost' : 'Premium lightweight alloy';
+      verdict = m.id === recommendedId ? 'Best overall structural choice' : input.mounting === 'UNIPOLE' ? 'Top rust resistance, higher cost' : 'Premium lightweight alloy';
     } else if (m.id === 'metal_al6063') {
       score = env === 'INDOOR' && input.mounting === 'WALL_MOUNT' ? 95 : env === 'OUTDOOR' ? 56 : 76;
-      verdict = m.id === primaryId ? 'Best overall indoor flat-mount choice' : 'Architectural indoor extrusion specialist';
+      verdict = m.id === recommendedId ? 'Best overall indoor flat-mount choice' : 'Architectural indoor extrusion specialist';
     } else if (m.id === 'metal_hdg_ms') {
       score = input.mounting === 'UNIPOLE' ? 97 : env === 'OUTDOOR' && !input.isCoastal ? 95 : env === 'OUTDOOR' ? 83 : input.mounting === 'TRUSS_HANGING' ? 32 : 78;
-      verdict = m.id === primaryId ? 'Best overall outdoor value & rigidity' : input.mounting === 'TRUSS_HANGING' ? 'Too heavy for overhead truss' : 'Strong outdoor fixed frame';
+      verdict = m.id === recommendedId ? 'Best overall outdoor value & rigidity' : input.mounting === 'TRUSS_HANGING' ? 'Too heavy for overhead truss' : 'Strong outdoor fixed frame';
     } else if (m.id === 'metal_ms_painted') {
       score = env === 'INDOOR' && input.mounting === 'WALL_MOUNT' ? 90 : env === 'OUTDOOR' && (input.isCoastal || input.isMonsoon) ? 32 : env === 'OUTDOOR' ? 52 : 25;
       verdict = env === 'OUTDOOR' ? 'High rust risk outdoors — avoid' : 'Economical welded indoor frame';
@@ -333,7 +337,7 @@ export function calculateWall(input, sparesState) {
       score = input.isCoastal ? 96 : 88;
       verdict = input.isCoastal ? 'Mandatory SS316 marine bolts & anchors' : 'Mandatory SS304 bolts, washers & anchors';
     }
-    return { ...m, score, isRecommended: m.id === primaryId, verdict };
+    return { ...m, score, isRecommended: m.id === recommendedId, isSelected: m.id === primaryId, verdict };
   }).sort((a, b) => b.score - a.score);
 
   const primaryMetal = metalScores.find((m) => m.id === primaryId) || metalScores[0];
@@ -494,6 +498,8 @@ export function buildWhatsAppSummary(report, pricing, quote, brand, buildName) {
   lines.push(`_${brand.gstNote}_`);
   lines.push('');
   lines.push(`_${report.disclaimer}_`);
-  lines.push(`${brand.phone} • ${brand.website}`);
+  if (brand.gstin) lines.push(`GSTIN: ${brand.gstin} • ${brand.phone} • ${brand.website}`);
+  else lines.push(`${brand.phone} • ${brand.website}`);
+  if (brand.address) lines.push(brand.address);
   return lines.join('\n');
 }

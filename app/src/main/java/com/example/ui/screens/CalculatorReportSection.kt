@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
@@ -19,6 +21,7 @@ import androidx.compose.material.icons.rounded.ElectricMeter
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -57,6 +60,7 @@ fun CalculatorReportSection(
     onResetSparesAuto: () -> Unit = {},
     onUpdatePricing: ((QuotePricingInput) -> QuotePricingInput) -> Unit = {},
     onUpdateBrand: ((BrandProfile) -> BrandProfile) -> Unit = {},
+    onSelectStructureMetal: (String?) -> Unit = {},
     onBuildWhatsAppText: () -> String = { "" },
     modifier: Modifier = Modifier,
 ) {
@@ -263,19 +267,44 @@ fun CalculatorReportSection(
             SpecRow("Anti-Corrosion Finish", report.structure.coatingSpec, useMono = false)
             SpecRow("Est. Structure Weight", "${f0(report.structure.estimatedStructureWeightKg)} kg")
 
+            Text(
+                text = "Tap any structure below to switch it on specs, 3D & quote (price stays unchanged):",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = report.input.structureOverrideMetalId == null,
+                    onClick = { onSelectStructureMetal(null) },
+                    label = { Text("Auto") },
+                )
+                report.structure.comparisonTable.forEach { row ->
+                    val isSel = report.input.structureOverrideMetalId == row.metal.id
+                    FilterChip(
+                        selected = isSel,
+                        onClick = { onSelectStructureMetal(row.metal.id) },
+                        label = { Text(row.metal.shortName) },
+                    )
+                }
+            }
             Spacer(Modifier.height(2.dp))
             Text("ALLOY VS MS SUITABILITY RANKING", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 report.structure.comparisonTable.forEach { row ->
+                    val isActive = report.structure.primaryMetal.id == row.metal.id
                     Surface(
-                        color = if (row.isRecommended) MaterialTheme.semantic.successContainer.copy(alpha = 0.35f)
+                        onClick = { onSelectStructureMetal(row.metal.id) },
+                        color = if (isActive) MaterialTheme.semantic.successContainer.copy(alpha = 0.35f)
                         else MaterialTheme.colorScheme.surfaceContainerHigh,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .border(
                                 1.dp,
-                                if (row.isRecommended) MaterialTheme.semantic.success.copy(alpha = 0.6f)
+                                if (isActive) MaterialTheme.semantic.success.copy(alpha = 0.7f)
                                 else MaterialTheme.colorScheme.outlineVariant,
                                 RoundedCornerShape(10.dp),
                             ),
@@ -287,10 +316,14 @@ fun CalculatorReportSection(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = row.metal.shortName + if (row.isRecommended) " ★ BEST" else "",
+                                    text = row.metal.shortName + when {
+                                        isActive && report.input.structureOverrideMetalId != null -> " ✓ SELECTED"
+                                        row.isRecommended -> " ★ BEST"
+                                        else -> ""
+                                    },
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = if (row.isRecommended) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (row.isRecommended) MaterialTheme.semantic.success else MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = if (isActive || row.isRecommended) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isActive) MaterialTheme.semantic.success else MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
                                     text = "${row.suitabilityScore}/100 • ${row.metal.costIndex}",
@@ -300,7 +333,7 @@ fun CalculatorReportSection(
                             }
                             LinearProgressIndicator(
                                 progress = { row.suitabilityScore / 100f },
-                                color = if (row.isRecommended) MaterialTheme.semantic.success else MaterialTheme.colorScheme.primary,
+                                color = if (isActive) MaterialTheme.semantic.success else MaterialTheme.colorScheme.primary,
                                 trackColor = MaterialTheme.colorScheme.outlineVariant,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -336,6 +369,7 @@ fun CalculatorReportSection(
                 brand = brand,
                 onUpdatePricing = onUpdatePricing,
                 onUpdateBrand = onUpdateBrand,
+                onSelectStructureMetal = onSelectStructureMetal,
                 onBuildWhatsAppText = onBuildWhatsAppText,
             )
         }

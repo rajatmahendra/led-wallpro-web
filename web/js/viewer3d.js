@@ -664,3 +664,21 @@ export function mount3DViewport(canvas, getReport, getView, onBadge, onAngles) {
     cancelAnimationFrame(rafId);
   };
 }
+
+export function renderSnapshotDataUrl(report, view, width = 640, height = 380) {
+  const c = document.createElement('canvas');
+  c.width = width;
+  c.height = height;
+  const ctx = c.getContext('2d');
+  if (!ctx) return '';
+  renderCanvas2D(ctx, width, height, report, {
+    subject: view.subject || 'FULL_WALL',
+    pattern: view.pattern || 'SHOWREEL',
+    yaw: view.yaw ?? -32,
+    pitch: view.pitch ?? 16,
+    zoom: view.zoom ?? 1.0,
+    showGrid: view.showGrid !== false,
+    exploded: Boolean(view.exploded),
+  }, 0.35, true);
+  return c.toDataURL('image/png');
+}

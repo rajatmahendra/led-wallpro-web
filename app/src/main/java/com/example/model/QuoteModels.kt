@@ -24,11 +24,14 @@ data class SparesOverride(
 
 data class BrandProfile(
     val companyName: String = "Connect Media Solutions",
-    val tagline: String = "LED Video Walls • Field Engineering • Turnkey Signage",
-    val phone: String = "+91 98XXX XXXXX",
-    val email: String = "sales@connectmediasolutions.in",
-    val website: String = "calc.connectmediasolutions.in",
-    val city: String = "India",
+    val tagline: String = "LED Video Wall Supplier & Installation",
+    val phone: String = "+91 8299883006",
+    val email: String = "info@connectmediasolutions.in",
+    val website: String = "connectmediasolutions.in",
+    val portalUrl: String = "calc.connectmediasolutions.in",
+    val address: String = "CK 15/13, Sudiya, Varanasi, Uttar Pradesh — 221001",
+    val city: String = "Varanasi, UP — 221001",
+    val gstin: String = "09AOXPR4212G1ZI",
     val gstNote: String = "Attach alongside Swipe Billing App GST Invoice",
     val hsnCode: String = "8528",
     val showQrPlaceholder: Boolean = true,
@@ -39,6 +42,7 @@ data class QuotePricingInput(
     val quoteRef: String = "CMS-LED-2026-01",
     val currency: QuoteCurrency = QuoteCurrency.INR,
     val isInternalView: Boolean = false, // false = Client View (hides cost & margin!)
+    val include3dViewsInQuote: Boolean = false, // optional Page 2 with multi-angle 3D views
     val costPerSqFtInr: Double = 4200.0, // internal hardware + cabinet base cost
     val structureCostPerSqFtInr: Double = 650.0, // MS / Alloy frame & fabrication
     val installAndConfigInr: Double = 25000.0, // installation, DB cabling & NovaLCT

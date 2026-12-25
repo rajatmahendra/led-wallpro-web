@@ -25,7 +25,7 @@ import {
   getDisplayBrandName,
   suggestCostPerSqFtInr,
 } from './engine.js';
-import { mount3DViewport } from './viewer3d.js';
+import { mount3DViewport, renderSnapshotDataUrl } from './viewer3d.js';
 
 const STORAGE_KEY = 'led_wallpro_pwa_v1';
 
@@ -37,6 +37,7 @@ const DEFAULT_STATE = {
     buildName: 'Main LED Display',
     env: 'OUTDOOR',
     mounting: 'WALL_MOUNT',
+    structureOverrideId: '',
     unit: 'ft',
     width: 12,
     height: 8,
@@ -73,6 +74,7 @@ const DEFAULT_STATE = {
     quoteRef: 'CMS-LED-2026-01',
     currency: 'INR',
     isInternalView: false,
+    include3dViews: false,
     costPerSqFtInr: 5200,
     structurePerSqFtInr: 650,
     processorInr: 55000,
@@ -108,13 +110,19 @@ function loadState() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return structuredClone(DEFAULT_STATE);
     const parsed = JSON.parse(raw);
+    const mergedBrand = { ...DEFAULT_BRAND, ...(parsed.brand || {}) };
+    if (String(mergedBrand.phone || '').includes('98XXX')) mergedBrand.phone = DEFAULT_BRAND.phone;
+    if (mergedBrand.email === 'sales@connectmediasolutions.in') mergedBrand.email = DEFAULT_BRAND.email;
+    if (mergedBrand.website === 'calc.connectmediasolutions.in') mergedBrand.website = DEFAULT_BRAND.website;
+    if (!mergedBrand.gstin) mergedBrand.gstin = DEFAULT_BRAND.gstin;
+    if (!mergedBrand.address) mergedBrand.address = DEFAULT_BRAND.address;
     return {
       ...structuredClone(DEFAULT_STATE),
       ...parsed,
       input: { ...DEFAULT_STATE.input, ...(parsed.input || {}) },
       spares: { ...DEFAULT_STATE.spares, ...(parsed.spares || {}) },
       pricing: { ...DEFAULT_STATE.pricing, ...(parsed.pricing || {}) },
-      brand: { ...DEFAULT_BRAND, ...(parsed.brand || {}) },
+      brand: mergedBrand,
       view3d: { ...DEFAULT_STATE.view3d, ...(parsed.view3d || {}) },
       diagChecked: parsed.diagChecked || {},
       guideChecked: parsed.guideChecked || {},
@@ -156,7 +164,7 @@ function applyHeaderBranding() {
   if (logoEl) {
     logoEl.src = state.brand.logoDataUrl && state.brand.logoDataUrl.startsWith('data:image/')
       ? state.brand.logoDataUrl
-      : './icons/icon-192.svg';
+      : './icons/cms-logo.png';
   }
 }
 
@@ -409,6 +417,25 @@ function renderCalcTab(report, quote) {
         </label>
       </div>
 
+      <div class="switch-row">
+        <div>
+          <strong>Include 3D View Angles in PDF Quote (Optional)</strong>
+          <span>Adds Page 2 with Iso Front, Front, Side &amp; Rear SMPS/RX renders</span>
+        </div>
+        <label class="toggle">
+          <input id="chk-include-3d" type="checkbox" ${state.pricing.include3dViews ? 'checked' : ''} />
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+
+      <div class="field">
+        <label>Quote Structure (${esc(report.primaryMetal.shortName)} • Price Unchanged)</label>
+        <div class="chip-row">
+          <button type="button" class="chip ${!state.input.structureOverrideId ? 'active' : ''}" data-struct-id="">Auto</button>
+          ${report.metalScores.map((m) => `<button type="button" class="chip ${state.input.structureOverrideId === m.id ? 'active' : ''}" data-struct-id="${m.id}">${esc(m.shortName)}</button>`).join('')}
+        </div>
+      </div>
+
       <div class="field-grid">
         <div class="field">
           <label for="inp-client">Client Name</label>
@@ -462,8 +489,16 @@ function renderCalcTab(report, quote) {
             <div class="field"><label for="inp-brand-hsn">HSN Code</label><input id="inp-brand-hsn" class="mono" type="text" value="${esc(state.brand.hsnCode)}" /></div>
           </div>
           <div class="field">
-            <label for="inp-brand-web">Portal / QR Footer URL</label>
+            <label for="inp-brand-web">Website Name</label>
             <input id="inp-brand-web" type="text" value="${esc(state.brand.website)}" />
+          </div>
+          <div class="field-grid">
+            <div class="field"><label for="inp-brand-gstin">GSTIN</label><input id="inp-brand-gstin" class="mono" type="text" value="${esc(state.brand.gstin || '')}" /></div>
+            <div class="field"><label for="inp-brand-email">Email</label><input id="inp-brand-email" type="email" value="${esc(state.brand.email || '')}" /></div>
+          </div>
+          <div class="field">
+            <label for="inp-brand-address">Corporate Address</label>
+            <input id="inp-brand-address" type="text" value="${esc(state.brand.address || '')}" />
           </div>
           <div class="field">
             <label for="inp-brand-gst">GST Footer Note</label>
@@ -561,15 +596,19 @@ function buildCalcOutputsHtml(r) {
       <div class="card-header">
         <div>
           <h2 class="card-title">Structural Material Scores</h2>
-          <p class="card-sub">Fasteners: ${esc(r.fastenerSpec)}</p>
+          <p class="card-sub">Fasteners: ${esc(r.fastenerSpec)} • Pick any below (price unchanged)</p>
         </div>
         <span class="badge green">${esc(r.primaryMetal.shortName)}</span>
       </div>
+      <div class="chip-row">
+        <button type="button" class="chip ${!state.input.structureOverrideId ? 'active' : ''}" data-struct-id="">Auto</button>
+        ${r.metalScores.map((m) => `<button type="button" class="chip ${state.input.structureOverrideId === m.id ? 'active' : ''}" data-struct-id="${m.id}">${esc(m.shortName)}</button>`).join('')}
+      </div>
       <div style="display:flex;flex-direction:column;gap:8px;">
         ${r.metalScores.map((m) => `
-          <div class="metal-card ${m.isRecommended ? 'recommended' : ''}">
+          <div class="metal-card ${m.isSelected ? 'recommended' : ''}" data-struct-id="${m.id}" style="cursor:pointer;">
             <div class="metal-top">
-              <strong>${esc(m.shortName)} ${m.isRecommended ? '★' : ''}</strong>
+              <strong>${esc(m.shortName)} ${m.isSelected && state.input.structureOverrideId ? '✓ SELECTED' : m.isRecommended ? '★' : ''}</strong>
               <span class="mono" style="font-weight:700;color:${m.score >= 85 ? 'var(--green)' : m.score < 55 ? 'var(--red)' : 'var(--cyan)'};">${m.score}/100</span>
             </div>
             <div class="score-track">
@@ -635,6 +674,15 @@ function buildQuoteSummaryHtml(r, q) {
 }
 
 function bindDynamicOutputEvents() {
+  document.querySelectorAll('[data-struct-id]').forEach((el) => {
+    el.addEventListener('click', () => {
+      state.input.structureOverrideId = el.dataset.structId || '';
+      saveState();
+      const rep = calculateWall(state.input, state.spares);
+      renderCalcTab(rep, calculateQuote(rep, state.pricing));
+    });
+  });
+
   document.querySelectorAll('[data-spare-key]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const key = btn.dataset.spareKey;
@@ -696,6 +744,9 @@ function bindCalcEvents() {
   bindVal('inp-brand-phone', (v) => { state.brand.phone = v; });
   bindVal('inp-brand-hsn', (v) => { state.brand.hsnCode = v; });
   bindVal('inp-brand-web', (v) => { state.brand.website = v; });
+  bindVal('inp-brand-gstin', (v) => { state.brand.gstin = v; });
+  bindVal('inp-brand-email', (v) => { state.brand.email = v; });
+  bindVal('inp-brand-address', (v) => { state.brand.address = v; });
   bindVal('inp-brand-gst', (v) => { state.brand.gstNote = v; });
 
   const bindSel = (id, fn) => {
@@ -719,6 +770,7 @@ function bindCalcEvents() {
   bindChk('chk-coastal', (v) => { state.input.isCoastal = v; }, false);
   bindChk('chk-monsoon', (v) => { state.input.isMonsoon = v; }, false);
   bindChk('chk-internal', (v) => { state.pricing.isInternalView = v; });
+  bindChk('chk-include-3d', (v) => { state.pricing.include3dViews = v; }, false);
   bindChk('chk-whitelabel', (v) => { state.brand.whiteLabelActive = v; });
   bindChk('chk-qr', (v) => { state.brand.showQr = v; }, false);
 
@@ -1400,8 +1452,9 @@ function renderPrintQuote(r, q) {
   const brandName = getDisplayBrandName(state.brand);
   const logoSrc = state.brand.logoDataUrl && state.brand.logoDataUrl.startsWith('data:image/')
     ? state.brand.logoDataUrl
-    : './icons/icon-192.svg';
+    : './icons/cms-logo.png';
   const dateStr = new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+  const gstLine = state.brand.gstin ? ` • GSTIN: ${esc(state.brand.gstin)}` : '';
 
   sheet.innerHTML = `
     <div class="pq-header">
@@ -1410,7 +1463,8 @@ function renderPrintQuote(r, q) {
         <div>
           <h1>${esc(brandName)}</h1>
           <p>${esc(state.brand.tagline)}</p>
-          <p>${esc(state.brand.phone)} • ${esc(state.brand.email)} • ${esc(state.brand.website)}</p>
+          <p>${esc(state.brand.phone)} • ${esc(state.brand.website)}${gstLine}</p>
+          ${state.brand.address ? `<p style="font-size:8.5px;color:#94A3B8;">${esc(state.brand.address)}</p>` : ''}
         </div>
       </div>
       <div style="text-align:right;">
@@ -1496,8 +1550,10 @@ function renderPrintQuote(r, q) {
     <div class="pq-footer">
       <div>
         <div>Quote valid ${state.pricing.validityDays} days • ${esc(state.brand.gstNote)}</div>
+        <div style="font-size:8.5px;">${esc(brandName)}${gstLine} • ${esc(state.brand.phone)} • ${esc(state.brand.website)}</div>
+        ${state.brand.address ? `<div style="font-size:8px;color:#64748B;">${esc(state.brand.address)}</div>` : ''}
         <div class="pq-disclaimer">${esc(r.disclaimer)}</div>
-        <div style="margin-top:14px;">Authorized Signatory: _______________________________</div>
+        <div style="margin-top:12px;">Authorized Signatory: _______________________________</div>
       </div>
       ${state.brand.showQr ? `
         <div class="pq-qr">
@@ -1505,6 +1561,61 @@ function renderPrintQuote(r, q) {
           <div style="font-size:7.5px;margin-top:2px;">${esc(state.brand.website)}</div>
         </div>
       ` : ''}
+    </div>
+    ${state.pricing.include3dViews ? buildPrint3DPageHtml(r, brandName, logoSrc, gstLine) : ''}
+  `;
+}
+
+function buildPrint3DPageHtml(r, brandName, logoSrc, gstLine) {
+  const angles = [
+    { title: 'ISO FRONT VIEW', sub: '3/4 Perspective • Full Wall', yaw: -32, pitch: 16, zoom: 1.0 },
+    { title: 'FRONT ELEVATION', sub: 'Display Matrix & Cabinet Grid', yaw: 0, pitch: 0, zoom: 1.05 },
+    { title: 'SIDE PROFILE', sub: 'Cabinet Depth & Mounting Frame', yaw: -78, pitch: 6, zoom: 1.06 },
+    { title: 'REAR SERVICE VIEW', sub: 'SMPS, RX Card & Truss Rails', yaw: 156, pitch: 14, zoom: 1.02 },
+  ];
+  const cards = angles.map((a) => {
+    const src = renderSnapshotDataUrl(r, { subject: 'FULL_WALL', pattern: 'SHOWREEL', yaw: a.yaw, pitch: a.pitch, zoom: a.zoom, showGrid: true, exploded: false }, 640, 380);
+    return `
+      <div class="pq-3d-card">
+        <img src="${src}" alt="${esc(a.title)}" />
+        <div class="pq-3d-meta"><strong>${esc(a.title)}</strong><span>${a.yaw}° / ${a.pitch}°</span></div>
+        <div class="pq-3d-sub">${esc(a.sub)}</div>
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <div class="pq-page-break">
+      <div class="pq-header">
+        <div class="pq-brand">
+          <img src="${esc(logoSrc)}" alt="Logo" />
+          <div>
+            <h1>3D Visual Preview — Multi-Angle Layout</h1>
+            <p>${esc(state.pricing.clientName)} • ${f2(r.exactWft)}×${f2(r.exactHft)} ft • ${r.cabinet.cabCols}×${r.cabinet.cabRows} cabs • ${esc(r.primaryMetal.shortName)}</p>
+          </div>
+        </div>
+        <div style="text-align:right;">
+          <span class="pq-badge">PAGE 2 OF 2</span>
+          <p style="margin:6px 0 0;font-size:10px;color:#CBD5E1;">Ref: ${esc(state.pricing.quoteRef)}</p>
+        </div>
+      </div>
+      <div class="pq-3d-grid">${cards}</div>
+      <div class="pq-box">
+        <h3>3D Configuration Notes</h3>
+        <div class="pq-rows">
+          <div class="pq-row"><span>Display &amp; Pitch</span><strong>${r.env} • ${esc(r.pitchLabel)} (${r.totalResW}×${r.totalResH} px)</strong></div>
+          <div class="pq-row"><span>Cabinet Array</span><strong>${r.cabinet.totalCabinets}× ${esc(r.cabinet.spec.name)} (${r.cabinet.cabCols}×${r.cabinet.cabRows})</strong></div>
+          <div class="pq-row"><span>Structure Metal</span><strong>${esc(r.primaryMetal.shortName)} • ${esc(r.fastenerSpec)}</strong></div>
+          <div class="pq-row"><span>Estimated Total Weight</span><strong>${f0(r.totalWeightKg)} kg</strong></div>
+        </div>
+      </div>
+      <div class="pq-footer">
+        <div>
+          <div class="pq-disclaimer">${esc(r.disclaimer)}</div>
+          <div>3D renders are indicative for client visualization; final bezel, cable routing &amp; brackets follow approved shop drawings.</div>
+          <div style="font-size:8.5px;margin-top:4px;">${esc(brandName)}${gstLine} • ${esc(state.brand.phone)} • ${esc(state.brand.website)}</div>
+        </div>
+      </div>
     </div>
   `;
 }

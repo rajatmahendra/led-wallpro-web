@@ -913,4 +913,41 @@ tr.pitch-row:hover { background: var(--elevated); }
     border-radius: 6px;
     background: #F8FAFC;
   }
+  .pq-page-break {
+    page-break-before: always;
+    break-before: page;
+    margin-top: 0;
+  }
+  .pq-3d-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    margin: 12px 0;
+  }
+  .pq-3d-card {
+    border: 1px solid #CBD5E1;
+    border-radius: 8px;
+    overflow: hidden;
+    background: #ffffff;
+    break-inside: avoid;
+  }
+  .pq-3d-card img {
+    display: block;
+    width: 100%;
+    height: auto;
+    background: #0A0E17;
+  }
+  .pq-3d-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    padding: 7px 10px;
+    background: #F8FAFC !important;
+    border-top: 1px solid #CBD5E1;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .pq-3d-meta strong { font-size: 10.5px; color: #0F172A; }
+  .pq-3d-meta span { font-size: 9px; color: #0284C7; font-family: ui-monospace, monospace; font-weight: 700; }
+  .pq-3d-sub { font-size: 9px; color: #64748B; padding: 0 10px 7px; background: #F8FAFC !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }

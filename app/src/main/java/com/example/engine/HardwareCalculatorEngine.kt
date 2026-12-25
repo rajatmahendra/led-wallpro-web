@@ -585,7 +585,7 @@ object HardwareCalculatorEngine {
     ): StructureRecommendation {
         val metals = HardwareCoreEngine.structuralMetals
 
-        val primaryId = when {
+        val recommendedId = when {
             input.mountingType == MountingType.TRUSS_HANGING -> "metal_al6061"
             input.environment == WallEnvironment.INDOOR && totalWeightKg < 280.0 -> "metal_al6063"
             input.environment == WallEnvironment.OUTDOOR && input.isCoastalOrHighWind -> "metal_al6061"
@@ -593,18 +593,26 @@ object HardwareCalculatorEngine {
             else -> "metal_ms_painted"
         }
 
-        val primary = metals.first { it.id == primaryId }
+        val overrideMetal = input.structureOverrideMetalId?.let { id -> metals.find { it.id == id } }
+        val primary = overrideMetal ?: metals.first { it.id == recommendedId }
+        val primaryId = primary.id
+        val isManualOverride = overrideMetal != null && overrideMetal.id != recommendedId
 
         val frameProfile = when {
-            input.mountingType == MountingType.UNIPOLE -> "75×75×4mm HDG MS SHS sub-frame + ISMB wind bracing"
-            input.mountingType == MountingType.TRUSS_HANGING -> "290×290mm / 400×400mm Al 6061-T6 Box Truss + steel safety slings"
+            primaryId == "metal_ss304" -> "SS304 / SS316 Fabricated Sub-Frame & Anchor Brackets"
+            input.mountingType == MountingType.UNIPOLE && !isManualOverride -> "75×75×4mm HDG MS SHS sub-frame + ISMB wind bracing"
+            input.mountingType == MountingType.TRUSS_HANGING && !isManualOverride -> "290×290mm / 400×400mm Al 6061-T6 Box Truss + steel safety slings"
             primaryId == "metal_al6061" -> "50×50×3mm Aluminum Alloy 6061-T6 Hollow Box"
             primaryId == "metal_al6063" -> "40×40mm / 40×80mm Anodized Al 6063-T5 T-Slot Profile"
             primaryId == "metal_hdg_ms" -> if (areaSqM > 12.0) "50×50×3.2mm HDG MS SHS Pipe Grid" else "40×40×3mm HDG MS SHS Pipe Grid"
             else -> "40×40×2.5mm MS Hollow Pipe Grid (welded & levelled ±1mm)"
         }
 
-        val estStructKg = if (primaryId.startsWith("metal_al")) areaSqM * 11.5 else areaSqM * 24.5
+        val estStructKg = when {
+            primaryId.startsWith("metal_al") -> areaSqM * 11.5
+            primaryId == "metal_ss304" -> areaSqM * 26.0
+            else -> areaSqM * 24.5
+        }
 
         val fastenerSpec = if (input.environment == WallEnvironment.OUTDOOR) {
             if (input.isCoastalOrHighWind) "SS316 Marine-Grade M10/M12 Wedge Anchors + Lock Nuts"
@@ -614,12 +622,15 @@ object HardwareCalculatorEngine {
         }
 
         val coatingSpec = when (primaryId) {
+            "metal_ss304" -> "Passivated Stainless Finish (Corrosion-Proof)"
             "metal_hdg_ms" -> "85µm Hot-Dip Galvanized + Zinc-Rich Epoxy Touch-up on welds + 2-Coat PU"
             "metal_ms_painted" -> "1 Coat Red-Oxide Zinc Chromate Primer + 2 Coats Matte Black Epoxy Enamel"
             else -> "Natural Anodized Oxide or Matte Black Outdoor Powder Coat"
         }
 
-        val rationale = when (primaryId) {
+        val rationale = if (isManualOverride) {
+            "Selected manually (${primary.shortName}) without changing quote price. Auto-recommended option: ${metals.first { it.id == recommendedId }.shortName}."
+        } else when (primaryId) {
             "metal_al6061" -> if (input.mountingType == MountingType.TRUSS_HANGING) {
                 "Aluminum Alloy 6061-T6 is mandatory for overhead rigging — ~65% lighter than MS steel with high fatigue strength."
             } else {
