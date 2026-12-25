@@ -367,22 +367,46 @@ object QuoteAndPdfEngine {
         }
         c.drawText(if (report.cabinet.isMagneticFrame) "MAGNETIC MS FRAME (CABINETLESS) & ENVIRONMENT" else "CABINET LAYOUT & ENVIRONMENT", 38f, y + 13f, Paint(headP).apply { color = amber; textSize = 7.4f })
         c.drawText(envSummary.take(80), 38f, y + 26f, bodyP)
-        // Mini grid diagram on right side of strip
-        val gCols = (if (report.cabinet.isMagneticFrame) report.modulesCols else report.cabinet.cabinetCols).coerceIn(1, 10)
-        val gRows = (if (report.cabinet.isMagneticFrame) report.modulesRows else report.cabinet.cabinetRows).coerceIn(1, 6)
-        val gw = 64f
-        val gh = 26f
-        val gx0 = 492f
-        val gy0 = y + 7f
+        // Mini grid diagram on right side of strip (exact module/cabinet count & true aspect ratio)
+        val gCols = (if (report.cabinet.isMagneticFrame) report.modulesCols else report.cabinet.cabinetCols).coerceAtLeast(1)
+        val gRows = (if (report.cabinet.isMagneticFrame) report.modulesRows else report.cabinet.cabinetRows).coerceAtLeast(1)
+        val cellWmm = if (report.cabinet.isMagneticFrame) {
+            (report.pitchSpec?.moduleWidthMm ?: 320).coerceAtLeast(1).toFloat()
+        } else {
+            report.cabinet.recommended.widthMm.coerceAtLeast(1).toFloat()
+        }
+        val cellHmm = if (report.cabinet.isMagneticFrame) {
+            (report.pitchSpec?.moduleHeightMm ?: 160).coerceAtLeast(1).toFloat()
+        } else {
+            report.cabinet.recommended.heightMm.coerceAtLeast(1).toFloat()
+        }
+        val boxMaxW = 64f
+        val boxMaxH = 28f
+        val gridAspect = (gCols * cellWmm) / (gRows * cellHmm)
+        val gw: Float
+        val gh: Float
+        if (gridAspect >= boxMaxW / boxMaxH) {
+            gw = boxMaxW
+            gh = (boxMaxW / gridAspect).coerceAtLeast(8f)
+        } else {
+            gh = boxMaxH
+            gw = (boxMaxH * gridAspect).coerceAtLeast(8f)
+        }
+        val gx0 = 492f + (boxMaxW - gw) * 0.5f
+        val gy0 = y + 6f + (boxMaxH - gh) * 0.5f
         val cellW = gw / gCols
         val cellH = gh / gRows
         fill.color = Color.parseColor("#0B111E")
         c.drawRect(gx0, gy0, gx0 + gw, gy0 + gh, fill)
-        val gridStroke = Paint(stroke).apply { color = cyan; strokeWidth = 0.7f }
-        for (gr in 0 until gRows) {
-            for (gc in 0 until gCols) {
-                c.drawRect(gx0 + gc * cellW, gy0 + gr * cellH, gx0 + (gc + 1) * cellW, gy0 + (gr + 1) * cellH, gridStroke)
-            }
+        val lineW = (minOf(cellW, cellH) * 0.14f).coerceIn(0.18f, 0.7f)
+        val gridStroke = Paint(stroke).apply { color = cyan; strokeWidth = lineW }
+        for (gc in 0..gCols) {
+            val lx = gx0 + gc * cellW
+            c.drawLine(lx, gy0, lx, gy0 + gh, gridStroke)
+        }
+        for (gr in 0..gRows) {
+            val ly = gy0 + gr * cellH
+            c.drawLine(gx0, ly, gx0 + gw, ly, gridStroke)
         }
         y += 50f
 

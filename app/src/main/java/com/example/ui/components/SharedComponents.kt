@@ -365,8 +365,9 @@ fun CabinetGridSchematic(
     val outlineColor = MaterialTheme.colorScheme.outline
     val bgColor = MaterialTheme.colorScheme.surfaceContainerLowest
 
-    val cabCols = report.cabinet.cabinetCols.coerceAtMost(12)
-    val cabRows = report.cabinet.cabinetRows.coerceAtMost(8)
+    val isMagnetic = report.cabinet.isMagneticFrame
+    val gridCols = (if (isMagnetic) report.modulesCols else report.cabinet.cabinetCols).coerceAtLeast(1)
+    val gridRows = (if (isMagnetic) report.modulesRows else report.cabinet.cabinetRows).coerceAtLeast(1)
     val totalW = report.exactWidthMm.toFloat().coerceAtLeast(1f)
     val totalH = report.exactHeightMm.toFloat().coerceAtLeast(1f)
 
@@ -385,12 +386,16 @@ fun CabinetGridSchematic(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "CABINET MATRIX & DATA SERPENTINE",
+                text = if (isMagnetic) "MAGNETIC MS FRAME MODULE MATRIX" else "CABINET MATRIX & DATA SERPENTINE",
                 style = MaterialTheme.typography.labelSmall,
                 color = primaryColor,
             )
             Text(
-                text = "${report.cabinet.cabinetCols}×${report.cabinet.cabinetRows} cabs (${report.modulesCols}×${report.modulesRows} mods)",
+                text = if (isMagnetic) {
+                    "${report.modulesCols}×${report.modulesRows} = ${report.totalModules} mods (0 cabs)"
+                } else {
+                    "${report.cabinet.cabinetCols}×${report.cabinet.cabinetRows} cabs (${report.modulesCols}×${report.modulesRows} mods)"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -426,38 +431,61 @@ fun CabinetGridSchematic(
                 style = Stroke(width = 2.5f),
             )
 
-            val cellW = drawW / cabCols
-            val cellH = drawH / cabRows
+            val cellW = drawW / gridCols
+            val cellH = drawH / gridRows
+            val minCell = minOf(cellW, cellH)
+            val gap = (minCell * 0.08f).coerceIn(0f, 1.5f)
+            val lineW = (minCell * 0.11f).coerceIn(0.4f, 1.2f)
 
-            // Draw cabinets
-            for (r in 0 until cabRows) {
-                for (c in 0 until cabCols) {
-                    val x = startX + c * cellW
-                    val y = startY + r * cellH
-                    val modBand = (c + r) % 2 == 0
-                    drawRect(
-                        color = if (modBand) primaryColor.copy(alpha = 0.14f) else primaryColor.copy(alpha = 0.08f),
-                        topLeft = Offset(x + 1.5f, y + 1.5f),
-                        size = Size((cellW - 3f).coerceAtLeast(1f), (cellH - 3f).coerceAtLeast(1f)),
-                    )
-                    drawRect(
-                        color = primaryColor.copy(alpha = 0.55f),
-                        topLeft = Offset(x + 1.5f, y + 1.5f),
-                        size = Size((cellW - 3f).coerceAtLeast(1f), (cellH - 3f).coerceAtLeast(1f)),
-                        style = Stroke(width = 1.2f),
-                    )
+            // Draw exact cells (modules for magnetic MS frame, cabinets otherwise)
+            if (isMagnetic && gridCols * gridRows > 200) {
+                drawRect(
+                    color = primaryColor.copy(alpha = 0.11f),
+                    topLeft = Offset(startX, startY),
+                    size = Size(drawW, drawH),
+                )
+                for (c in 0..gridCols) {
+                    val lx = startX + c * cellW
+                    drawLine(primaryColor.copy(alpha = 0.52f), Offset(lx, startY), Offset(lx, startY + drawH), strokeWidth = lineW)
+                }
+                for (r in 0..gridRows) {
+                    val ly = startY + r * cellH
+                    drawLine(primaryColor.copy(alpha = 0.52f), Offset(startX, ly), Offset(startX + drawW, ly), strokeWidth = lineW)
+                }
+            } else {
+                for (r in 0 until gridRows) {
+                    for (c in 0 until gridCols) {
+                        val x = startX + c * cellW
+                        val y = startY + r * cellH
+                        val modBand = (c + r) % 2 == 0
+                        drawRect(
+                            color = if (modBand) primaryColor.copy(alpha = 0.14f) else primaryColor.copy(alpha = 0.08f),
+                            topLeft = Offset(x + gap, y + gap),
+                            size = Size((cellW - gap * 2f).coerceAtLeast(1f), (cellH - gap * 2f).coerceAtLeast(1f)),
+                        )
+                        drawRect(
+                            color = primaryColor.copy(alpha = 0.55f),
+                            topLeft = Offset(x + gap, y + gap),
+                            size = Size((cellW - gap * 2f).coerceAtLeast(1f), (cellH - gap * 2f).coerceAtLeast(1f)),
+                            style = Stroke(width = lineW),
+                        )
+                    }
                 }
             }
 
-            // Draw Cat6 serpentine data flow path
+            // Draw Cat6 serpentine data flow path (grouped into manageable lanes for dense magnetic arrays)
+            val routeCols = gridCols.coerceAtMost(12)
+            val routeRows = gridRows.coerceAtMost(10)
+            val routeCellW = drawW / routeCols
+            val routeCellH = drawH / routeRows
             val path = Path()
             var first = true
-            for (r in cabRows - 1 downTo 0) {
-                val leftToRight = (cabRows - 1 - r) % 2 == 0
-                val colsRange = if (leftToRight) (0 until cabCols) else (cabCols - 1 downTo 0)
+            for (r in routeRows - 1 downTo 0) {
+                val leftToRight = (routeRows - 1 - r) % 2 == 0
+                val colsRange = if (leftToRight) (0 until routeCols) else (routeCols - 1 downTo 0)
                 for (c in colsRange) {
-                    val cx = startX + c * cellW + cellW / 2f
-                    val cy = startY + r * cellH + cellH / 2f
+                    val cx = startX + c * routeCellW + routeCellW / 2f
+                    val cy = startY + r * routeCellH + routeCellH / 2f
                     if (first) {
                         path.moveTo(cx, cy)
                         first = false
@@ -468,14 +496,14 @@ fun CabinetGridSchematic(
             }
             drawPath(
                 path = path,
-                color = amberColor,
-                style = Stroke(width = 2.6f, cap = StrokeCap.Round),
+                color = amberColor.copy(alpha = if (isMagnetic && gridCols * gridRows > 200) 0.72f else 1f),
+                style = Stroke(width = if (isMagnetic && gridCols * gridRows > 200) 1.8f else 2.6f, cap = StrokeCap.Round),
             )
             // Start dot (Sending card Port 1)
-            val entryX = startX + cellW / 2f
-            val entryY = startY + (cabRows - 1) * cellH + cellH / 2f
-            drawCircle(color = amberColor, radius = 6f, center = Offset(entryX, entryY))
-            drawCircle(color = Color.White, radius = 2.5f, center = Offset(entryX, entryY))
+            val entryX = startX + routeCellW / 2f
+            val entryY = startY + (routeRows - 1) * routeCellH + routeCellH / 2f
+            drawCircle(color = amberColor, radius = 5.5f, center = Offset(entryX, entryY))
+            drawCircle(color = Color.White, radius = 2.2f, center = Offset(entryX, entryY))
         }
 
         Row(

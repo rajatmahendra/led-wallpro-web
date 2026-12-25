@@ -206,18 +206,43 @@ function updateCalcLiveOutputs() {
   renderPrintQuote(report, quote);
 }
 
-function buildCabinetGridSvg(cols, rows, width = 156, height = 76) {
-  const c = Math.max(1, Math.min(14, cols));
-  const r = Math.max(1, Math.min(8, rows));
+function buildCabinetGridSvg(cols, rows, maxWidth = 176, maxHeight = 176, cellWmm = 320, cellHmm = 160, showCaption = false) {
+  const c = Math.max(1, Math.round(Number(cols) || 1));
+  const r = Math.max(1, Math.round(Number(rows) || 1));
+  const cwMm = Math.max(1, Number(cellWmm) || 320);
+  const chMm = Math.max(1, Number(cellHmm) || 160);
+  const wallAspect = (c * cwMm) / Math.max(1, r * chMm);
+
+  let width = maxWidth;
+  let height = width / wallAspect;
+  if (height > maxHeight) {
+    height = maxHeight;
+    width = height * wallAspect;
+  }
+  width = Math.max(24, width);
+  height = Math.max(24, height);
+
   const cw = width / c;
   const ch = height / r;
-  let rects = '';
+  const minCell = Math.min(cw, ch);
+  const gap = minCell >= 10 ? 0.9 : minCell >= 5 ? 0.5 : 0.25;
+  const sw = minCell >= 10 ? 0.9 : minCell >= 5 ? 0.55 : 0.35;
+  const rx = minCell >= 10 ? 1.5 : minCell >= 5 ? 0.6 : 0;
+
+  // Build crisp exact module grid — zero hardcoded row/column caps
+  let rects = `<rect x="0" y="0" width="${width.toFixed(1)}" height="${height.toFixed(1)}" fill="rgba(11,17,30,0.92)" stroke="#00D1FF" stroke-width="0.9"/>`;
   for (let row = 0; row < r; row++) {
+    const y = (row * ch + gap * 0.5).toFixed(2);
+    const h = Math.max(0.4, ch - gap).toFixed(2);
     for (let col = 0; col < c; col++) {
-      rects += `<rect x="${(col * cw + 1).toFixed(1)}" y="${(row * ch + 1).toFixed(1)}" width="${Math.max(1, cw - 2).toFixed(1)}" height="${Math.max(1, ch - 2).toFixed(1)}" rx="2" fill="rgba(0,209,255,0.16)" stroke="#00D1FF" stroke-width="1"/>`;
+      const x = (col * cw + gap * 0.5).toFixed(2);
+      const w = Math.max(0.4, cw - gap).toFixed(2);
+      rects += `<rect x="${x}" y="${y}" width="${w}" height="${h}"${rx > 0 ? ` rx="${rx}"` : ''} fill="rgba(0,209,255,0.18)" stroke="#00D1FF" stroke-width="${sw}"/>`;
     }
   }
-  return `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-label="Cabinet matrix ${cols} by ${rows}">${rects}</svg>`;
+  const svg = `<svg width="${width.toFixed(0)}" height="${height.toFixed(0)}" viewBox="0 0 ${width.toFixed(1)} ${height.toFixed(1)}" role="img" aria-label="Grid matrix ${c} columns by ${r} rows (${c * r} total)">${rects}</svg>`;
+  if (!showCaption) return svg;
+  return `<div style="display:flex;flex-direction:column;align-items:center;gap:4px;">${svg}<span class="mono" style="font-size:10px;color:var(--text-muted);">${c}×${r} = ${c * r}</span></div>`;
 }
 
 function buildQrSvg(text, size = 68) {
@@ -589,7 +614,9 @@ function buildCalcOutputsHtml(r) {
         <span class="badge">${r.modCols}×${r.modRows} mods</span>
       </div>
       <div class="cab-preview-wrap">
-        <div class="cab-svg-box">${buildCabinetGridSvg(r.isMagneticFrame ? r.modCols : r.cabinet.cabCols, r.isMagneticFrame ? r.modRows : r.cabinet.cabRows)}</div>
+        <div class="cab-svg-box">${r.isMagneticFrame
+          ? buildCabinetGridSvg(r.modCols, r.modRows, 176, 176, r.modW, r.modH, true)
+          : buildCabinetGridSvg(r.cabinet.cabCols, r.cabinet.cabRows, 176, 120, r.cabinet.spec.w, r.cabinet.spec.h, true)}</div>
         <div class="spec-list" style="flex:1;min-width:210px;">
           ${r.isMagneticFrame ? `
             <div class="spec-row"><span class="spec-k">Mount Type</span><span class="spec-v" style="color:var(--green);">Cabinetless • Magnets on MS</span></div>
@@ -1538,7 +1565,9 @@ function renderPrintQuote(r, q) {
         <strong style="color:#B45309;font-size:9.5px;text-transform:uppercase;">${r.isMagneticFrame ? 'Magnetic MS Frame (Cabinetless) &amp; Environment' : 'Cabinet Layout &amp; Environment'}</strong><br/>
         <span style="font-size:10px;">${r.isMagneticFrame ? `${esc(r.msFrameProfile)} • ` : ''}${r.windLoadKn > 0 ? `Wind @${r.windSpeedKmh} km/h: ${f1(r.windLoadKn)} kN (${f0(r.windPressureNm2)} N/m²) • ` : 'Indoor • '}RH ${r.humidity}% • ${esc(r.perPhaseHint)}</span>
       </div>
-      <div>${buildCabinetGridSvg(r.isMagneticFrame ? r.modCols : r.cabinet.cabCols, r.isMagneticFrame ? r.modRows : r.cabinet.cabRows, 96, 40)}</div>
+      <div>${r.isMagneticFrame
+        ? buildCabinetGridSvg(r.modCols, r.modRows, 92, 64, r.modW, r.modH, false)
+        : buildCabinetGridSvg(r.cabinet.cabCols, r.cabinet.cabRows, 96, 48, r.cabinet.spec.w, r.cabinet.spec.h, false)}</div>
     </div>
 
     <div class="pq-box" style="margin-bottom:10px;">

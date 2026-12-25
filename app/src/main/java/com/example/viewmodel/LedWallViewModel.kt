@@ -368,6 +368,9 @@ class LedWallViewModel(application: Application) : AndroidViewModel(application)
                 wallRows = report.cabinet.cabinetRows,
                 wallWidthMm = report.exactWidthMm,
                 wallHeightMm = report.exactHeightMm,
+                isMagneticFrame = report.cabinet.isMagneticFrame,
+                moduleCols = report.modulesCols,
+                moduleRows = report.modulesRows,
             )
         }
         if (openTab) {

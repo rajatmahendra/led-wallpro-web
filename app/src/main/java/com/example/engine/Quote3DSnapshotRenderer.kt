@@ -77,6 +77,7 @@ object Quote3DSnapshotRenderer {
 
         val pitch = report.pitchSpec ?: HardwareCoreEngine.pixelPitches.first()
         val cabinet = report.cabinet.recommended
+        val isMagnetic = report.cabinet.isMagneticFrame
         val config = Render3DConfig(
             subject = angle.subject,
             pitchId = pitch.id,
@@ -87,6 +88,9 @@ object Quote3DSnapshotRenderer {
             wallRows = report.cabinet.cabinetRows,
             wallWidthMm = report.exactWidthMm,
             wallHeightMm = report.exactHeightMm,
+            isMagneticFrame = isMagnetic,
+            moduleCols = report.modulesCols,
+            moduleRows = report.modulesRows,
             screenMedia = ScreenMediaPreset.SHOWREEL,
         )
 
@@ -97,7 +101,15 @@ object Quote3DSnapshotRenderer {
             explodeProgress = 0f,
             blinkOn = true,
         )
-        val scale = min(w, h) * 0.30f * angle.zoom
+        val autoScale = Rendering3DEngine.computeAutoFitScale(
+            boxes = boxes,
+            yawDeg = angle.yawDeg,
+            pitchDeg = angle.pitchDeg,
+            canvasW = w,
+            canvasH = h,
+            padding = 0.80f,
+        )
+        val scale = autoScale * angle.zoom
         val quads = Rendering3DEngine.projectBoxesToQuads(
             boxes = boxes,
             yawDeg = angle.yawDeg,
@@ -111,12 +123,12 @@ object Quote3DSnapshotRenderer {
         val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
         val path = Path()
 
-        val cabCols = report.cabinet.cabinetCols.coerceIn(1, 10)
-        val cabRows = report.cabinet.cabinetRows.coerceIn(1, 8)
-        val modsPerCabW = (cabinet.widthMm.toDouble() / pitch.moduleWidthMm.coerceAtLeast(1)).roundToInt().coerceIn(1, 6)
-        val modsPerCabH = (cabinet.heightMm.toDouble() / pitch.moduleHeightMm.coerceAtLeast(1)).roundToInt().coerceIn(1, 6)
-        val tileCols = (cabCols * modsPerCabW).coerceIn(1, 24)
-        val tileRows = (cabRows * modsPerCabH).coerceIn(1, 20)
+        val cabCols = if (isMagnetic) 1 else report.cabinet.cabinetCols.coerceAtLeast(1)
+        val cabRows = if (isMagnetic) 1 else report.cabinet.cabinetRows.coerceAtLeast(1)
+        val modsPerCabW = (cabinet.widthMm.toDouble() / pitch.moduleWidthMm.coerceAtLeast(1)).roundToInt().coerceAtLeast(1)
+        val modsPerCabH = (cabinet.heightMm.toDouble() / pitch.moduleHeightMm.coerceAtLeast(1)).roundToInt().coerceAtLeast(1)
+        val tileCols = if (isMagnetic) report.modulesCols.coerceAtLeast(1) else (cabCols * modsPerCabW)
+        val tileRows = if (isMagnetic) report.modulesRows.coerceAtLeast(1) else (cabRows * modsPerCabH)
 
         for (q in quads) {
             if (q.points.size != 4) continue
@@ -160,9 +172,14 @@ object Quote3DSnapshotRenderer {
                         canvas.drawPath(path, fill)
                     }
                 }
-                // Inner module tile grid
-                stroke.color = Color.argb(105, 125, 211, 252)
-                stroke.strokeWidth = 0.9f
+                // Exact inner module tile grid (zero hardcoded caps)
+                val tileAlpha = if (isMagnetic) 128 else 105
+                stroke.color = Color.argb(tileAlpha, 125, 211, 252)
+                stroke.strokeWidth = when {
+                    tileCols * tileRows > 1000 -> 0.5f
+                    tileCols * tileRows > 300 -> 0.7f
+                    else -> 0.9f
+                }
                 for (c in 1 until tileCols) {
                     val p0 = bilerp(q.points, c.toFloat() / tileCols, 0f)
                     val p1 = bilerp(q.points, c.toFloat() / tileCols, 1f)
@@ -173,26 +190,28 @@ object Quote3DSnapshotRenderer {
                     val p1 = bilerp(q.points, 1f, r.toFloat() / tileRows)
                     canvas.drawLine(p0.x, p0.y, p1.x, p1.y, stroke)
                 }
-                // Bold cabinet bezel seams
-                for (c in 1 until cabCols) {
-                    val p0 = bilerp(q.points, c.toFloat() / cabCols, 0f)
-                    val p1 = bilerp(q.points, c.toFloat() / cabCols, 1f)
-                    stroke.color = Color.argb(215, 0, 0, 0)
-                    stroke.strokeWidth = 3.2f
-                    canvas.drawLine(p0.x, p0.y, p1.x, p1.y, stroke)
-                    stroke.color = Color.argb(220, 0, 209, 255)
-                    stroke.strokeWidth = 1.4f
-                    canvas.drawLine(p0.x, p0.y, p1.x, p1.y, stroke)
-                }
-                for (r in 1 until cabRows) {
-                    val p0 = bilerp(q.points, 0f, r.toFloat() / cabRows)
-                    val p1 = bilerp(q.points, 1f, r.toFloat() / cabRows)
-                    stroke.color = Color.argb(215, 0, 0, 0)
-                    stroke.strokeWidth = 3.2f
-                    canvas.drawLine(p0.x, p0.y, p1.x, p1.y, stroke)
-                    stroke.color = Color.argb(220, 0, 209, 255)
-                    stroke.strokeWidth = 1.4f
-                    canvas.drawLine(p0.x, p0.y, p1.x, p1.y, stroke)
+                // Bold cabinet bezel seams (skipped for cabinetless magnetic mount)
+                if (!isMagnetic) {
+                    for (c in 1 until cabCols) {
+                        val p0 = bilerp(q.points, c.toFloat() / cabCols, 0f)
+                        val p1 = bilerp(q.points, c.toFloat() / cabCols, 1f)
+                        stroke.color = Color.argb(215, 0, 0, 0)
+                        stroke.strokeWidth = 3.2f
+                        canvas.drawLine(p0.x, p0.y, p1.x, p1.y, stroke)
+                        stroke.color = Color.argb(220, 0, 209, 255)
+                        stroke.strokeWidth = 1.4f
+                        canvas.drawLine(p0.x, p0.y, p1.x, p1.y, stroke)
+                    }
+                    for (r in 1 until cabRows) {
+                        val p0 = bilerp(q.points, 0f, r.toFloat() / cabRows)
+                        val p1 = bilerp(q.points, 1f, r.toFloat() / cabRows)
+                        stroke.color = Color.argb(215, 0, 0, 0)
+                        stroke.strokeWidth = 3.2f
+                        canvas.drawLine(p0.x, p0.y, p1.x, p1.y, stroke)
+                        stroke.color = Color.argb(220, 0, 209, 255)
+                        stroke.strokeWidth = 1.4f
+                        canvas.drawLine(p0.x, p0.y, p1.x, p1.y, stroke)
+                    }
                 }
             }
 

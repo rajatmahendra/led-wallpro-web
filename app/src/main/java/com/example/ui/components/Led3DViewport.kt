@@ -145,11 +145,6 @@ fun Led3DViewport(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            val baseScale = minOf(w, h) * 0.255f * zoom.coerceIn(0.65f, 2.2f)
-
-            // Draw subtle studio floor perspective reference grid
-            drawStudioFloorGrid(w, h, cyan)
-
             val boxes = Rendering3DEngine.buildSceneBoxes(
                 config = config,
                 pitch = pitch,
@@ -157,6 +152,19 @@ fun Led3DViewport(
                 explodeProgress = explodeAnim,
                 blinkOn = blinkOn,
             )
+
+            val autoScale = Rendering3DEngine.computeAutoFitScale(
+                boxes = boxes,
+                yawDeg = yawDeg,
+                pitchDeg = pitchDeg,
+                canvasW = w,
+                canvasH = h,
+                padding = 0.78f,
+            )
+            val baseScale = autoScale * zoom.coerceIn(0.65f, 2.2f)
+
+            // Draw subtle studio floor perspective reference grid
+            drawStudioFloorGrid(w, h, cyan)
 
             val quads = Rendering3DEngine.projectBoxesToQuads(
                 boxes = boxes,
@@ -402,49 +410,62 @@ private fun DrawScope.drawLedScreenTexture(
         }
     }
 
-    // Crisp dual-layer cabinet & module tile grid dividers (always visible on every screen preset!)
-    val modsPerCabW = (cabinet.widthMm.toFloat() / pitch.moduleWidthMm.coerceAtLeast(1)).roundToInt().coerceIn(1, 6)
-    val modsPerCabH = (cabinet.heightMm.toFloat() / pitch.moduleHeightMm.coerceAtLeast(1)).roundToInt().coerceIn(1, 6)
+    val isMagnetic = config.isMagneticFrame || cabinet.id.startsWith("cab_mag_ms")
+    val modsPerCabW = (cabinet.widthMm.toFloat() / pitch.moduleWidthMm.coerceAtLeast(1)).roundToInt().coerceAtLeast(1)
+    val modsPerCabH = (cabinet.heightMm.toFloat() / pitch.moduleHeightMm.coerceAtLeast(1)).roundToInt().coerceAtLeast(1)
 
     val cabCols = when (config.subject) {
-        RenderSubject.FULL_WALL -> config.wallCols.coerceIn(1, 8)
+        RenderSubject.FULL_WALL -> if (isMagnetic) 1 else config.wallCols.coerceAtLeast(1)
         RenderSubject.CABINET -> 1
         RenderSubject.MODULE -> 1
     }
     val cabRows = when (config.subject) {
-        RenderSubject.FULL_WALL -> config.wallRows.coerceIn(1, 6)
+        RenderSubject.FULL_WALL -> if (isMagnetic) 1 else config.wallRows.coerceAtLeast(1)
         RenderSubject.CABINET -> 1
         RenderSubject.MODULE -> 1
     }
 
-    // Fine inner module tile grid (subtle translucent white/cyan lines)
+    // Exact inner module tile grid (zero hardcoded caps!)
     val totalTileCols = when (config.subject) {
-        RenderSubject.FULL_WALL -> (cabCols * modsPerCabW).coerceIn(1, 24)
+        RenderSubject.FULL_WALL -> if (isMagnetic) {
+            config.moduleCols.coerceAtLeast(1)
+        } else {
+            (config.wallWidthMm / pitch.moduleWidthMm.coerceAtLeast(1)).roundToInt().coerceAtLeast(cabCols * modsPerCabW)
+        }
         RenderSubject.CABINET -> modsPerCabW
         RenderSubject.MODULE -> 4
     }
     val totalTileRows = when (config.subject) {
-        RenderSubject.FULL_WALL -> (cabRows * modsPerCabH).coerceIn(1, 24)
+        RenderSubject.FULL_WALL -> if (isMagnetic) {
+            config.moduleRows.coerceAtLeast(1)
+        } else {
+            (config.wallHeightMm / pitch.moduleHeightMm.coerceAtLeast(1)).roundToInt().coerceAtLeast(cabRows * modsPerCabH)
+        }
         RenderSubject.CABINET -> modsPerCabH
         RenderSubject.MODULE -> 2
     }
 
+    val tileStrokeW = when {
+        totalTileCols * totalTileRows > 1000 -> 0.55f
+        totalTileCols * totalTileRows > 300 -> 0.75f
+        else -> 1.0f
+    }
     val tileHighlight = if (config.screenMedia == ScreenMediaPreset.PURE_WHITE) {
         Color(0xFF0F172A).copy(alpha = 0.28f)
     } else {
-        Color(0xFF7DD3FC).copy(alpha = 0.34f)
+        Color(0xFF7DD3FC).copy(alpha = if (isMagnetic) 0.42f else 0.34f)
     }
     for (c in 1 until totalTileCols) {
         val u = c.toFloat() / totalTileCols
-        drawLine(tileHighlight, bilerp(quadPoints, u, 0f), bilerp(quadPoints, u, 1f), strokeWidth = 1.0f)
+        drawLine(tileHighlight, bilerp(quadPoints, u, 0f), bilerp(quadPoints, u, 1f), strokeWidth = tileStrokeW)
     }
     for (r in 1 until totalTileRows) {
         val v = r.toFloat() / totalTileRows
-        drawLine(tileHighlight, bilerp(quadPoints, 0f, v), bilerp(quadPoints, 1f, v), strokeWidth = 1.0f)
+        drawLine(tileHighlight, bilerp(quadPoints, 0f, v), bilerp(quadPoints, 1f, v), strokeWidth = tileStrokeW)
     }
 
-    // Strong cabinet bezel seams in Full Wall mode (recessed dark line + crisp cyan rim)
-    if (config.subject == RenderSubject.FULL_WALL) {
+    // Strong cabinet bezel seams in Full Wall mode (skipped for cabinetless magnetic MS frame)
+    if (config.subject == RenderSubject.FULL_WALL && !isMagnetic) {
         val seamShadow = Color(0xFF000000).copy(alpha = 0.80f)
         val seamAccent = if (config.screenMedia == ScreenMediaPreset.PURE_WHITE) {
             Color(0xFF0284C7).copy(alpha = 0.72f)

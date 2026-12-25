@@ -73,6 +73,46 @@ object Rendering3DEngine {
         )
     }
 
+    fun computeAutoFitScale(
+        boxes: List<Box3D>,
+        yawDeg: Float,
+        pitchDeg: Float,
+        canvasW: Float,
+        canvasH: Float,
+        padding: Float = 0.80f,
+        cameraDist: Float = 5.4f,
+    ): Float {
+        if (boxes.isEmpty() || canvasW <= 1f || canvasH <= 1f) {
+            return min(canvasW, canvasH) * 0.255f
+        }
+        var maxNormX = 0.001f
+        var maxNormY = 0.001f
+        for (b in boxes) {
+            val hx = b.sx * 0.5f
+            val hy = b.sy * 0.5f
+            val hz = b.sz * 0.5f
+            val xs = floatArrayOf(b.cx - hx, b.cx + hx)
+            val ys = floatArrayOf(b.cy - hy, b.cy + hy)
+            val zs = floatArrayOf(b.cz - hz, b.cz + hz)
+            for (x in xs) {
+                for (y in ys) {
+                    for (z in zs) {
+                        val r = rotatePoint(Vec3(x, y, z), yawDeg, pitchDeg)
+                        val zPersp = (cameraDist + r.z).coerceAtLeast(1.1f)
+                        val persp = cameraDist / zPersp
+                        val nx = kotlin.math.abs(r.x * persp)
+                        val ny = kotlin.math.abs(r.y * persp)
+                        if (nx > maxNormX) maxNormX = nx
+                        if (ny > maxNormY) maxNormY = ny
+                    }
+                }
+            }
+        }
+        val fitX = (canvasW * 0.5f * padding) / maxNormX
+        val fitY = (canvasH * 0.5f * padding) / maxNormY
+        return min(fitX, fitY).coerceAtLeast(1f)
+    }
+
     data class Box3D(
         val cx: Float,
         val cy: Float,
@@ -118,44 +158,51 @@ object Rendering3DEngine {
 
         when (config.subject) {
             RenderSubject.FULL_WALL -> {
-                val aspect = (config.wallWidthMm / config.wallHeightMm.coerceAtLeast(100.0)).toFloat().coerceIn(0.45f, 3.0f)
-                val wallW = if (aspect >= 1f) 2.55f else 2.0f * aspect
-                val wallH = wallW / aspect
-                val wallD = (cabinet.depthMm / 1000f * 2.2f).coerceIn(0.14f, 0.34f)
-                val cabCols = config.wallCols.coerceIn(1, 8)
-                val cabRows = config.wallRows.coerceIn(1, 6)
+                val isMagnetic = config.isMagneticFrame || cabinet.id.startsWith("cab_mag_ms")
+                val safeW = config.wallWidthMm.coerceAtLeast(100.0)
+                val safeH = config.wallHeightMm.coerceAtLeast(100.0)
+                val aspect = (safeW / safeH).toFloat()
+                val maxSide = 2.55f
+                val wallW = if (aspect >= 1f) maxSide else maxSide * aspect
+                val wallH = if (aspect >= 1f) maxSide / aspect else maxSide
+                val wallD = if (isMagnetic) 0.14f else (cabinet.depthMm / 1000f * 2.2f).coerceIn(0.14f, 0.34f)
+                val cabCols = if (isMagnetic) 1 else config.wallCols.coerceIn(1, 8)
+                val cabRows = if (isMagnetic) 1 else config.wallRows.coerceIn(1, 6)
 
-                // Structural rear steel/alloy mounting truss frame
+                // Structural rear steel/alloy mounting truss / MS tube frame
                 val strutZ = wallD * 0.5f + 0.14f + exp * 0.55f
                 val beamThick = 0.055f
-                // Horizontal rails
-                for (r in 0..cabRows.coerceAtMost(3)) {
-                    val t = if (cabRows == 1) 0.5f else r.toFloat() / cabRows.coerceAtMost(3).toFloat()
-                    val ry = -wallH * 0.42f + t * (wallH * 0.84f)
-                    boxes += Box3D(0f, ry, strutZ, wallW * 1.03f, beamThick, beamThick, structColor, structColor.darken(0.8f), structColor.darken(0.88f), strokeColor = Color(0xFF1E293B), strokeWidth = 0.8f)
+                val hRailCount = if (isMagnetic) config.moduleRows.coerceIn(2, 16) else (cabRows.coerceAtMost(3) + 1)
+                for (r in 0 until hRailCount) {
+                    val t = if (hRailCount <= 1) 0.5f else r.toFloat() / (hRailCount - 1).toFloat()
+                    val ry = -wallH * 0.46f + t * (wallH * 0.92f)
+                    val railThick = if (isMagnetic) (wallH / hRailCount * 0.22f).coerceIn(0.018f, 0.045f) else beamThick
+                    boxes += Box3D(0f, ry, strutZ, wallW * 1.02f, railThick, beamThick, structColor, structColor.darken(0.8f), structColor.darken(0.88f), strokeColor = Color(0xFF1E293B), strokeWidth = 0.7f)
                 }
                 // Vertical stanchions
-                val vCount = max(2, min(4, cabCols))
+                val vCount = if (isMagnetic) max(2, min(6, (config.moduleCols / 3).coerceAtLeast(2))) else max(2, min(4, cabCols))
                 for (c in 0 until vCount) {
                     val t = c.toFloat() / (vCount - 1).toFloat()
                     val cx = -wallW * 0.45f + t * (wallW * 0.9f)
-                    boxes += Box3D(cx, 0f, strutZ + 0.045f, beamThick, wallH * 1.08f, beamThick * 1.1f, structColor.darken(0.9f), structColor.darken(0.75f), structColor.darken(0.85f), strokeColor = Color(0xFF1E293B), strokeWidth = 0.8f)
+                    boxes += Box3D(cx, 0f, strutZ + 0.045f, beamThick, wallH * 1.04f, beamThick * 1.1f, structColor.darken(0.9f), structColor.darken(0.75f), structColor.darken(0.85f), strokeColor = Color(0xFF1E293B), strokeWidth = 0.7f)
                 }
 
-                // Individual Cabinets forming the Wall
-                val cw = wallW / cabCols
-                val ch = wallH / cabRows
-                for (r in 0 until cabRows) {
-                    for (c in 0 until cabCols) {
+                // Individual Cabinets or bounded rear power/data bays for magnetic frame
+                val bayCols = if (isMagnetic) max(2, min(5, config.moduleCols / 4)) else cabCols
+                val bayRows = if (isMagnetic) max(2, min(5, config.moduleRows / 6)) else cabRows
+                val cw = wallW / bayCols
+                val ch = wallH / bayRows
+                for (r in 0 until bayRows) {
+                    for (c in 0 until bayCols) {
                         val cx = -wallW * 0.5f + (c + 0.5f) * cw
                         val cy = -wallH * 0.5f + (r + 0.5f) * ch
-                        // Main cabinet box
+                        // Main cabinet / backing plate box
                         boxes += Box3D(
                             cx = cx,
                             cy = cy,
                             cz = 0f,
-                            sx = cw - 0.012f,
-                            sy = ch - 0.012f,
+                            sx = cw - if (isMagnetic) 0.004f else 0.012f,
+                            sy = ch - if (isMagnetic) 0.004f else 0.012f,
                             sz = wallD,
                             frontColor = Color(0xFF0A0D12),
                             backColor = frameMetal,
