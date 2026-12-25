@@ -1,0 +1,6 @@
+{
+  "name": "LED WallPro",
+  "description": "LED video wall engineering calculator, indoor/outdoor pixel pitch database, interactive root-cause troubleshooter, and all-in-one installation & repair manual.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

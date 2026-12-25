@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" fill="#0B0E14"/>
+  <rect x="64" y="88" width="384" height="264" rx="34" fill="#141923" stroke="#00D1FF" stroke-width="14"/>
+  <!-- 3x2 Cabinet Matrix -->
+  <g stroke="#2B3548" stroke-width="8">
+    <line x1="192" y1="94" x2="192" y2="346"/>
+    <line x1="320" y1="94" x2="320" y2="346"/>
+    <line x1="70" y1="220" x2="442" y2="220"/>
+  </g>
+  <!-- Glowing Pixels -->
+  <circle cx="128" cy="154" r="24" fill="#00D1FF"/>
+  <circle cx="256" cy="154" r="24" fill="#22C55E"/>
+  <circle cx="384" cy="154" r="24" fill="#FFB020"/>
+  <circle cx="128" cy="286" r="24" fill="#EF4444"/>
+  <circle cx="256" cy="286" r="24" fill="#00D1FF"/>
+  <circle cx="384" cy="286" r="24" fill="#22C55E"/>
+  <!-- Stand / Calib Bar -->
+  <rect x="136" y="390" width="240" height="34" rx="17" fill="#00D1FF"/>
+  <text x="256" y="472" text-anchor="middle" fill="#94A3B8" font-family="system-ui, sans-serif" font-size="38" font-weight="700" letter-spacing="4">WALLPRO</text>
+</svg>

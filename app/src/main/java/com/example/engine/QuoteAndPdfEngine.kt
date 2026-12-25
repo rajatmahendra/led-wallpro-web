@@ -1,0 +1,585 @@
+package com.example.engine
+
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.pdf.PdfDocument
+import android.net.Uri
+import android.os.Build
+import android.os.CancellationSignal
+import android.os.Environment
+import android.os.ParcelFileDescriptor
+import android.print.PageRange
+import android.print.PrintAttributes
+import android.print.PrintDocumentAdapter
+import android.print.PrintDocumentInfo
+import android.print.PrintManager
+import android.provider.MediaStore
+import androidx.core.content.FileProvider
+import com.example.model.BrandProfile
+import com.example.model.QuoteBreakdown
+import com.example.model.QuoteCurrency
+import com.example.model.QuotePricingInput
+import com.example.model.WallEngineeringReport
+import com.example.model.WallEnvironment
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.roundToLong
+
+object QuoteAndPdfEngine {
+
+    /**
+     * Suggests realistic base hardware + cabinet cost per sq.ft in INR
+     * based on environment and pixel pitch.
+     */
+    fun suggestHardwareCostPerSqFtInr(pitchMm: Double, environment: WallEnvironment): Double {
+        return if (environment == WallEnvironment.INDOOR) {
+            when {
+                pitchMm <= 1.0 -> 19500.0
+                pitchMm <= 1.3 -> 13500.0
+                pitchMm <= 1.6 -> 9800.0
+                pitchMm <= 1.9 -> 7200.0
+                pitchMm <= 2.1 -> 6100.0
+                pitchMm <= 2.6 -> 4600.0
+                pitchMm <= 3.1 -> 3900.0
+                else -> 3400.0
+            }
+        } else {
+            when {
+                pitchMm <= 2.6 -> 7400.0
+                pitchMm <= 3.2 -> 6400.0
+                pitchMm <= 4.1 -> 5200.0
+                pitchMm <= 5.1 -> 4400.0
+                pitchMm <= 6.8 -> 3600.0
+                pitchMm <= 8.2 -> 3100.0
+                else -> 2650.0
+            }
+        }
+    }
+
+    fun calculateQuote(
+        report: WallEngineeringReport,
+        pricing: QuotePricingInput,
+    ): QuoteBreakdown {
+        val divisor = if (pricing.currency == QuoteCurrency.USD) pricing.currency.usdToInrRate else 1.0
+        val areaFt2 = max(1.0, report.areaSqFeet)
+        val areaM2 = max(0.1, report.areaSqMeters)
+
+        val hwBaseInr = areaFt2 * pricing.costPerSqFtInr.coerceAtLeast(0.0)
+        val structBaseInr = areaFt2 * pricing.structureCostPerSqFtInr.coerceAtLeast(0.0)
+        val procBaseInr = pricing.processorCostInr.coerceAtLeast(0.0)
+        val installBaseInr = pricing.installAndConfigInr.coerceAtLeast(0.0)
+        val sparesBaseInr = pricing.sparesAllowanceInr.coerceAtLeast(0.0)
+
+        val totalInternalInr = hwBaseInr + structBaseInr + procBaseInr + installBaseInr + sparesBaseInr
+        val safeMarginPct = pricing.targetMarginPct.coerceIn(0.0, 150.0)
+        val marginInr = totalInternalInr * (safeMarginPct / 100.0)
+        val subtotalInr = totalInternalInr + marginInr
+        val safeGstPct = pricing.gstPct.coerceIn(0.0, 28.0)
+        val gstInr = subtotalInr * (safeGstPct / 100.0)
+        val grandInr = subtotalInr + gstInr
+
+        val hw = hwBaseInr / divisor
+        val struct = structBaseInr / divisor
+        val proc = procBaseInr / divisor
+        val inst = installBaseInr / divisor
+        val spr = sparesBaseInr / divisor
+        val internal = totalInternalInr / divisor
+        val margin = marginInr / divisor
+        val subtotal = subtotalInr / divisor
+        val gst = gstInr / divisor
+        val grand = grandInr / divisor
+
+        return QuoteBreakdown(
+            currency = pricing.currency,
+            isInternalView = pricing.isInternalView,
+            hardwareBaseCost = hw,
+            structureBaseCost = struct,
+            processorBaseCost = proc,
+            installBaseCost = inst,
+            sparesBaseCost = spr,
+            totalInternalCost = internal,
+            marginPct = safeMarginPct,
+            marginAmount = margin,
+            clientSubtotalExGst = subtotal,
+            gstPct = safeGstPct,
+            gstAmount = gst,
+            grandTotalIncGst = grand,
+            ratePerSqFtExGst = subtotal / areaFt2,
+            ratePerSqMExGst = subtotal / areaM2,
+        )
+    }
+
+    fun formatMoney(amount: Double, currency: QuoteCurrency): String {
+        val safe = if (amount.isFinite()) amount else 0.0
+        return if (currency == QuoteCurrency.INR) {
+            val nf = NumberFormat.getIntegerInstance(Locale("en", "IN"))
+            "₹${nf.format(safe.roundToLong())}"
+        } else {
+            val nf = NumberFormat.getIntegerInstance(Locale.US)
+            "$${nf.format(safe.roundToLong())}"
+        }
+    }
+
+    /**
+     * Generates a crisp WhatsApp-formatted summary designed to attach cleanly
+     * alongside Swipe Billing App GST invoices. Strictly hides internal cost & margin
+     * when pricing.isInternalView == false.
+     */
+    fun buildWhatsAppSummary(
+        report: WallEngineeringReport,
+        pricing: QuotePricingInput,
+        quote: QuoteBreakdown,
+        brand: BrandProfile,
+    ): String {
+        val pitchLabel = report.pitchSpec?.code ?: "Custom ${report.moduleWidthMm.toInt()}×${report.moduleHeightMm.toInt()}mm"
+        val dateStr = SimpleDateFormat("dd MMM yyyy", Locale.US).format(Date())
+        return buildString {
+            appendLine("*${brand.companyName.uppercase()}* — LED Video Wall Estimate")
+            if (pricing.isInternalView) {
+                appendLine("_INTERNAL COST & MARGIN SHEET (Do Not Forward to Client)_")
+            }
+            appendLine("Ref: ${pricing.quoteRef} • $dateStr")
+            appendLine("Client/Site: ${pricing.clientName} (${report.input.buildName})")
+            appendLine()
+            appendLine("*1. Display Specifications*")
+            appendLine("• Type: ${report.input.environment.label} • ${report.input.mountingType.label}")
+            appendLine("• Pixel Pitch: *$pitchLabel* (${report.pitchSpec?.ledPackage ?: "SMD"})")
+            appendLine("• Wall Size: *${f2(report.exactWidthFeet)} × ${f2(report.exactHeightFeet)} ft* (${f2(report.exactWidthMeters)} × ${f2(report.exactHeightMeters)} m)")
+            appendLine("• Area: ${f1(report.areaSqFeet)} ft² (${f2(report.areaSqMeters)} m²) • ${report.aspectRatioText}")
+            appendLine("• Resolution: *${report.totalResW} × ${report.totalResH} px* (${f1(report.totalPixels / 1_000_000.0)} MP)")
+            appendLine("• Cabinet: ${report.cabinet.totalCabinets}× ${report.cabinet.recommended.name} (${report.cabinet.recommended.ipRating})")
+            appendLine("• Structure Metal: *${report.structure.primaryMetal.shortName}* (${report.structure.fastenerSpec})")
+            appendLine()
+            appendLine("*2. Power & Electrical Estimate*")
+            appendLine("• Peak Load: *${f2(report.electricity.peakPowerKw)} kW* (${f2(report.electricity.apparentPowerKva)} kVA) | Avg: ${f2(report.electricity.averagePowerKw)} kW")
+            appendLine("• ${report.perPhaseLoadHint}")
+            appendLine("• Breaker: ${report.powerResources.mainBreakerLabel}")
+            appendLine("• SMPS: ${report.powerResources.smpsCountRequired}× ${report.powerResources.smpsLabel}")
+            if (report.windLoadKn > 0) {
+                appendLine("• Wind Load @${report.windSpeedKmh}km/h: ${f1(report.windLoadKn)} kN (${f0(report.windPressureNm2)} N/m²)")
+            }
+            appendLine()
+            appendLine("*3. Field Spares Kit Included*")
+            appendLine("• ${report.spares.spareModules}× LED Modules (same bin/batch)")
+            appendLine("• ${report.spares.spareSmps}× SMPS • ${report.spares.spareReceiverCards}× Pre-flashed RX Cards")
+            appendLine("• ${report.spares.spareHub75Ribbons}× HUB75 Ribbons • ${report.spares.spareCat6Cables}× Cat6 STP • ${report.spares.spareFastenerKits}× SS304/Sealant Kit")
+            appendLine()
+            appendLine("*4. Commercial Summary (${quote.currency.label})*")
+            if (pricing.isInternalView) {
+                appendLine("• Internal Base Cost: ${formatMoney(quote.totalInternalCost, quote.currency)}")
+                appendLine("• Target Margin (${f1(quote.marginPct)}%): ${formatMoney(quote.marginAmount, quote.currency)}")
+            }
+            appendLine("• Subtotal (Ex-GST, HSN ${brand.hsnCode}): ${formatMoney(quote.clientSubtotalExGst, quote.currency)}")
+            appendLine("• Rate: ~${formatMoney(quote.ratePerSqFtExGst, quote.currency)}/ft²")
+            appendLine("• GST (${f0(quote.gstPct)}%): ${formatMoney(quote.gstAmount, quote.currency)}")
+            appendLine("• *Total Inc. GST: ${formatMoney(quote.grandTotalIncGst, quote.currency)}*")
+            appendLine("_${brand.gstNote} • Valid ${pricing.validityDays} days_")
+            appendLine()
+            appendLine("_${report.engineeringDisclaimer}_")
+            appendLine("${brand.phone} • ${brand.website}")
+        }
+    }
+
+    /**
+     * Generates a crisp, single-page A4 printable PDF quotation (595 × 842 pt).
+     */
+    fun generateOnePageQuotePdf(
+        context: Context,
+        report: WallEngineeringReport,
+        pricing: QuotePricingInput,
+        quote: QuoteBreakdown,
+        brand: BrandProfile,
+    ): File {
+        val pageW = 595
+        val pageH = 842
+        val doc = PdfDocument()
+        val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, 1).create()
+        val page = doc.startPage(pageInfo)
+        val c: Canvas = page.canvas
+
+        val darkBg = Color.parseColor("#0B111E")
+        val cyan = Color.parseColor("#00A8CC")
+        val amber = Color.parseColor("#D97706")
+        val slateText = Color.parseColor("#1E293B")
+        val mutedText = Color.parseColor("#64748B")
+        val boxBg = Color.parseColor("#F1F5F9")
+        val borderCol = Color.parseColor("#CBD5E1")
+        val greenBg = Color.parseColor("#ECFDF5")
+        val greenText = Color.parseColor("#065F46")
+
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = borderCol
+            strokeWidth = 0.8f
+        }
+        val titleP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 16f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        val subP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#CBD5E1")
+            textSize = 8.5f
+        }
+        val headP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = darkBg
+            textSize = 9.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        val bodyP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = slateText
+            textSize = 8.2f
+        }
+        val bodyBoldP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = slateText
+            textSize = 8.2f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        val mutedP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = mutedText
+            textSize = 7.4f
+        }
+
+        // ── HEADER BAR ────────────────────────────────────────────────────────
+        fill.color = darkBg
+        c.drawRect(0f, 0f, pageW.toFloat(), 84f, fill)
+        fill.color = cyan
+        c.drawRect(0f, 80f, pageW.toFloat(), 84f, fill)
+
+        c.drawText(brand.companyName.ifBlank { "LED WallPro" }, 28f, 34f, titleP)
+        c.drawText(brand.tagline, 28f, 49f, subP)
+        c.drawText("${brand.phone}  |  ${brand.email}  |  ${brand.website}", 28f, 64f, subP)
+
+        // Badge on right
+        val badgeText = if (pricing.isInternalView) "INTERNAL ESTIMATE" else "CLIENT QUOTATION"
+        fill.color = if (pricing.isInternalView) amber else cyan
+        c.drawRoundRect(RectF(435f, 20f, 567f, 42f), 11f, 11f, fill)
+        val badgeP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 8f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        c.drawText(badgeText, 501f, 34f, badgeP)
+        val dateStr = SimpleDateFormat("dd MMM yyyy", Locale.US).format(Date())
+        val refP = Paint(subP).apply { textAlign = Paint.Align.RIGHT }
+        c.drawText("Ref: ${pricing.quoteRef}", 567f, 56f, refP)
+        c.drawText("Date: $dateStr", 567f, 69f, refP)
+
+        var y = 104f
+        // ── CLIENT & PROJECT META ─────────────────────────────────────────────
+        fill.color = boxBg
+        c.drawRoundRect(RectF(28f, y, 567f, y + 40f), 6f, 6f, fill)
+        c.drawRoundRect(RectF(28f, y, 567f, y + 40f), 6f, 6f, stroke)
+        c.drawText("CLIENT / SITE:", 38f, y + 15f, mutedP)
+        c.drawText("${pricing.clientName} — ${report.input.buildName}", 38f, y + 29f, headP)
+        val pitchLabel = report.pitchSpec?.code ?: "Custom Module"
+        c.drawText("SCREEN TYPE & PITCH:", 350f, y + 15f, mutedP)
+        c.drawText("${report.input.environment.label} • $pitchLabel • ${report.input.mountingType.label}", 350f, y + 29f, bodyBoldP)
+        y += 54f
+
+        // ── 2-COLUMN ENGINEERING SPECS ────────────────────────────────────────
+        fun drawSectionBox(x: Float, top: Float, width: Float, h: Float, heading: String, rows: List<Pair<String, String>>) {
+            fill.color = Color.WHITE
+            c.drawRoundRect(RectF(x, top, x + width, top + h), 6f, 6f, fill)
+            c.drawRoundRect(RectF(x, top, x + width, top + h), 6f, 6f, stroke)
+            fill.color = boxBg
+            c.drawRoundRect(RectF(x, top, x + width, top + 20f), 6f, 6f, fill)
+            c.drawText(heading, x + 10f, top + 13.5f, headP)
+            var ry = top + 34f
+            rows.forEach { (k, v) ->
+                c.drawText(k, x + 10f, ry, mutedP)
+                val vp = Paint(bodyBoldP).apply { textAlign = Paint.Align.RIGHT }
+                c.drawText(v.take(36), x + width - 10f, ry, vp)
+                ry += 14.5f
+            }
+        }
+
+        drawSectionBox(
+            28f, y, 262f, 146f, "DISPLAY MATRIX, CABINET & VIEWING",
+            listOf(
+                "Wall Size (ft)" to "${f2(report.exactWidthFeet)} × ${f2(report.exactHeightFeet)} ft",
+                "Wall Size (m)" to "${f2(report.exactWidthMeters)} × ${f2(report.exactHeightMeters)} m",
+                "Area / Ratio" to "${f1(report.areaSqFeet)} ft² (${report.aspectRatioText})",
+                "Matrix (Mod / Cab)" to "${report.modulesCols}×${report.modulesRows} mod • ${report.cabinet.cabinetCols}×${report.cabinet.cabinetRows} cab",
+                "Resolution" to "${report.totalResW} × ${report.totalResH} px (${f1(report.totalPixels / 1_000_000.0)} MP)",
+                "Viewing Dist." to "Min ${f1(report.minViewDistM)}m • Opt ${f1(report.optViewDistM)}m",
+                "Cabinet / Weight" to "${report.cabinet.recommended.ipRating} • ${f0(report.totalWeightKg)} kg",
+            ),
+        )
+        drawSectionBox(
+            305f, y, 262f, 146f, "ELECTRICAL, WIRING & METAL",
+            listOf(
+                "Peak / Avg Load" to "${f2(report.electricity.peakPowerKw)} kW / ${f2(report.electricity.averagePowerKw)} kW",
+                "Main / Branch MCB" to "${report.powerResources.mainBreakerLabel.take(20)} / ${report.wiring.branchCircuitsCount}×",
+                "SMPS Units" to "${report.powerResources.smpsCountRequired}× ${report.powerResources.smpsLabel.substringBefore(" ")}A (${report.powerResources.generatorKvaRecommended}kVA DG)",
+                "Main AC Feeder" to "${f1(report.wiring.mainAcCableMm2)}mm² (${report.wiring.mainAcAwg}) Cu",
+                "DC 5V / Drop" to "${f1(report.wiring.dcJumperCableMm2)}mm² • ΔV ${f2(report.wiring.dcVoltageDropVolts)}V",
+                "Data / Controller" to "${report.wiring.ethernetPortsPrimary} port • ${report.wiring.recommendedController.model}",
+                "Frame Metal" to "${report.structure.primaryMetal.shortName} • ${if (report.input.isCoastalOrHighWind) "SS316" else "SS304"}",
+            ),
+        )
+        y += 156f
+
+        // ── MINI CABINET MATRIX VISUAL & WIND STRIP ───────────────────────────
+        fill.color = Color.parseColor("#FFFBEB")
+        c.drawRoundRect(RectF(28f, y, 567f, y + 40f), 6f, 6f, fill)
+        val warnStroke = Paint(stroke).apply { color = Color.parseColor("#F59E0B") }
+        c.drawRoundRect(RectF(28f, y, 567f, y + 40f), 6f, 6f, warnStroke)
+        val envSummary = if (report.windLoadKn > 0) {
+            "Wind @${report.windSpeedKmh} km/h: ${f1(report.windLoadKn)} kN (${f0(report.windPressureNm2)} N/m²) • RH ${report.input.humidityPercent}% • ${report.perPhaseLoadHint}"
+        } else {
+            "Indoor: ${report.input.ambientTempC}°C ambient, ${report.input.humidityPercent}% RH • ${report.perPhaseLoadHint}"
+        }
+        c.drawText("CABINET LAYOUT & ENVIRONMENT", 38f, y + 13f, Paint(headP).apply { color = amber; textSize = 7.4f })
+        c.drawText(envSummary.take(80), 38f, y + 26f, bodyP)
+        // Mini cabinet grid diagram on right side of strip
+        val gCols = report.cabinet.cabinetCols.coerceIn(1, 10)
+        val gRows = report.cabinet.cabinetRows.coerceIn(1, 6)
+        val gw = 64f
+        val gh = 26f
+        val gx0 = 492f
+        val gy0 = y + 7f
+        val cellW = gw / gCols
+        val cellH = gh / gRows
+        fill.color = Color.parseColor("#0B111E")
+        c.drawRect(gx0, gy0, gx0 + gw, gy0 + gh, fill)
+        val gridStroke = Paint(stroke).apply { color = cyan; strokeWidth = 0.7f }
+        for (gr in 0 until gRows) {
+            for (gc in 0 until gCols) {
+                c.drawRect(gx0 + gc * cellW, gy0 + gr * cellH, gx0 + (gc + 1) * cellW, gy0 + (gr + 1) * cellH, gridStroke)
+            }
+        }
+        y += 50f
+
+        // ── SPARES KIT BOX ────────────────────────────────────────────────────
+        fill.color = Color.WHITE
+        c.drawRoundRect(RectF(28f, y, 567f, y + 78f), 6f, 6f, fill)
+        c.drawRoundRect(RectF(28f, y, 567f, y + 78f), 6f, 6f, stroke)
+        fill.color = boxBg
+        c.drawRoundRect(RectF(28f, y, 567f, y + 20f), 6f, 6f, fill)
+        c.drawText("RECOMMENDED FIELD SPARES KIT (${report.spares.environmentScaleNote})", 38f, y + 13.5f, headP)
+
+        c.drawText("• ${report.spares.spareModules}× LED Modules (same bin/batch)", 38f, y + 35f, bodyBoldP)
+        c.drawText("• ${report.spares.spareSmps}× SMPS Power Supplies", 240f, y + 35f, bodyBoldP)
+        c.drawText("• ${report.spares.spareReceiverCards}× Pre-flashed RX Cards", 405f, y + 35f, bodyBoldP)
+        c.drawText("• ${report.spares.spareHub75Ribbons}× HUB75 Ribbon Cables", 38f, y + 51f, bodyP)
+        c.drawText("• ${report.spares.spareCat6Cables}× Shielded Cat6 STP Cables", 240f, y + 51f, bodyP)
+        c.drawText("• ${report.spares.spareFastenerKits}× SS304 Fastener / Sealant Kit", 405f, y + 51f, bodyP)
+        c.drawText(report.spares.moduleBinNote, 38f, y + 68f, mutedP)
+        y += 92f
+
+        // ── PRICING TABLE (INR + GST + CONDITIONAL INTERNAL MARGIN) ───────────
+        val pricingHeight = if (pricing.isInternalView) 202f else 156f
+        fill.color = Color.WHITE
+        c.drawRoundRect(RectF(28f, y, 567f, y + pricingHeight), 6f, 6f, fill)
+        c.drawRoundRect(RectF(28f, y, 567f, y + pricingHeight), 6f, 6f, stroke)
+        fill.color = boxBg
+        c.drawRoundRect(RectF(28f, y, 567f, y + 22f), 6f, 6f, fill)
+        c.drawText("COMMERCIAL QUOTATION (${quote.currency.label} • HSN ${brand.hsnCode})", 38f, y + 14.5f, headP)
+
+        var py = y + 38f
+        fun priceRow(label: String, valStr: String, bold: Boolean = false, colorOverride: Int? = null) {
+            val lp = if (bold) Paint(bodyBoldP) else Paint(bodyP)
+            val vp = Paint(lp).apply { textAlign = Paint.Align.RIGHT }
+            if (colorOverride != null) {
+                lp.color = colorOverride
+                vp.color = colorOverride
+            }
+            c.drawText(label, 38f, py, lp)
+            c.drawText(valStr, 555f, py, vp)
+            py += 16f
+        }
+
+        if (pricing.isInternalView) {
+            priceRow("Internal Hardware & Cabinet Base (${f1(report.areaSqFeet)} ft²)", formatMoney(quote.hardwareBaseCost, quote.currency))
+            priceRow("Structure Fabrication (${report.structure.primaryMetal.shortName})", formatMoney(quote.structureBaseCost, quote.currency))
+            priceRow("Processor / Controller (${report.wiring.recommendedController.model})", formatMoney(quote.processorBaseCost, quote.currency))
+            priceRow("Installation, DB Cabling & Commissioning", formatMoney(quote.installBaseCost, quote.currency))
+            priceRow("Field Spares Allowance", formatMoney(quote.sparesBaseCost, quote.currency))
+            c.drawLine(38f, py - 9f, 555f, py - 9f, stroke)
+            priceRow("Total Internal Cost", formatMoney(quote.totalInternalCost, quote.currency), bold = true)
+            priceRow("Internal Margin (${f1(quote.marginPct)}%)", formatMoney(quote.marginAmount, quote.currency), bold = true, colorOverride = amber)
+        } else {
+            priceRow("LED Video Wall Turnkey Display System (${f1(report.areaSqFeet)} ft² • $pitchLabel)", formatMoney(quote.hardwareBaseCost + quote.structureBaseCost + (quote.marginAmount * 0.72), quote.currency))
+            priceRow("Video Processor (${report.wiring.recommendedController.brand} ${report.wiring.recommendedController.model})", formatMoney(quote.processorBaseCost + (quote.marginAmount * 0.14), quote.currency))
+            priceRow("Installation, Structural Mounting & Calibration", formatMoney(quote.installBaseCost + (quote.marginAmount * 0.10), quote.currency))
+            priceRow("Recommended Field Spares Kit (same bin/batch)", formatMoney(quote.sparesBaseCost + (quote.marginAmount * 0.04), quote.currency))
+        }
+
+        c.drawLine(38f, py - 9f, 555f, py - 9f, stroke)
+        priceRow("Subtotal (Ex-GST)  •  ~${formatMoney(quote.ratePerSqFtExGst, quote.currency)}/ft²", formatMoney(quote.clientSubtotalExGst, quote.currency), bold = true)
+        priceRow("GST (${f0(quote.gstPct)}% — ${brand.gstNote})", formatMoney(quote.gstAmount, quote.currency))
+
+        fill.color = greenBg
+        c.drawRoundRect(RectF(36f, py - 11f, 559f, py + 15f), 4f, 4f, fill)
+        val totalP = Paint(headP).apply { color = greenText; textSize = 11f }
+        val totalVP = Paint(totalP).apply { textAlign = Paint.Align.RIGHT }
+        c.drawText("TOTAL PAYABLE (INC. GST)", 46f, py + 6f, totalP)
+        c.drawText(formatMoney(quote.grandTotalIncGst, quote.currency), 551f, py + 6f, totalVP)
+        y += pricingHeight + 16f
+
+        if (pricing.isInternalView && pricing.internalNotes.isNotBlank()) {
+            c.drawText("Internal Note: ${pricing.internalNotes.take(96)}", 28f, y + 6f, Paint(mutedP).apply { color = amber })
+        }
+
+        // ── FOOTER, BRANDING, QR SLOT & MANDATORY DISCLAIMER ──────────────────
+        val footerTop = 742f
+        c.drawLine(28f, footerTop, 567f, footerTop, stroke)
+        c.drawText("Terms: Quote valid ${pricing.validityDays} days • ${brand.gstNote} • Subject to site survey verification.", 28f, footerTop + 16f, bodyP)
+        c.drawText("${report.engineeringDisclaimer}", 28f, footerTop + 31f, Paint(bodyBoldP).apply { color = amber })
+        c.drawText("${brand.companyName}  •  ${brand.phone}  •  ${brand.email}  •  ${brand.website}", 28f, footerTop + 48f, mutedP)
+        c.drawText("Authorized Signatory: _______________________", 28f, footerTop + 72f, mutedP)
+
+        if (brand.showQrPlaceholder) {
+            fill.color = boxBg
+            c.drawRoundRect(RectF(492f, footerTop + 10f, 567f, footerTop + 82f), 5f, 5f, fill)
+            c.drawRoundRect(RectF(492f, footerTop + 10f, 567f, footerTop + 82f), 5f, 5f, stroke)
+            // Stylized QR finder squares placeholder
+            fill.color = darkBg
+            listOf(500f to footerTop + 18f, 541f to footerTop + 18f, 500f to footerTop + 56f).forEach { (qx, qy) ->
+                c.drawRect(qx, qy, qx + 18f, qy + 18f, fill)
+                fill.color = Color.WHITE
+                c.drawRect(qx + 3f, qy + 3f, qx + 15f, qy + 15f, fill)
+                fill.color = darkBg
+                c.drawRect(qx + 6f, qy + 6f, qx + 12f, qy + 12f, fill)
+            }
+            c.drawText("SCAN / PORTAL", 529.5f, footerTop + 92f, Paint(mutedP).apply { textAlign = Paint.Align.CENTER; textSize = 5.5f })
+        }
+
+        doc.finishPage(page)
+
+        val dir = File(context.cacheDir, "quotes").apply { mkdirs() }
+        val safeName = pricing.quoteRef.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val file = File(dir, "${safeName}.pdf")
+        FileOutputStream(file).use { out -> doc.writeTo(out) }
+        doc.close()
+        return file
+    }
+
+    fun printPdfFile(context: Context, pdfFile: File, jobName: String) {
+        val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
+        val adapter = object : PrintDocumentAdapter() {
+            override fun onLayout(
+                oldAttributes: PrintAttributes?,
+                newAttributes: PrintAttributes?,
+                cancellationSignal: CancellationSignal?,
+                callback: LayoutResultCallback?,
+                extras: android.os.Bundle?,
+            ) {
+                if (cancellationSignal?.isCanceled == true) {
+                    callback?.onLayoutCancelled()
+                    return
+                }
+                val info = PrintDocumentInfo.Builder(pdfFile.name)
+                    .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+                    .setPageCount(1)
+                    .build()
+                callback?.onLayoutFinished(info, true)
+            }
+
+            override fun onWrite(
+                pages: Array<out PageRange>?,
+                destination: ParcelFileDescriptor?,
+                cancellationSignal: CancellationSignal?,
+                callback: WriteResultCallback?,
+            ) {
+                try {
+                    FileInputStream(pdfFile).use { input ->
+                        FileOutputStream(destination!!.fileDescriptor).use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                    callback?.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+                } catch (e: Exception) {
+                    callback?.onWriteFailed(e.message)
+                }
+            }
+        }
+        printManager.print(jobName, adapter, PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.ISO_A4).build())
+    }
+
+    fun sharePdfFile(context: Context, pdfFile: File, subject: String) {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", pdfFile)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "Share Quote PDF"))
+    }
+
+    /**
+     * Saves the generated PDF cleanly into the device Downloads/LEDWallPro folder
+     * using zero-permission MediaStore.Downloads (API 29+). Returns the saved Uri, or null
+     * on API < 29 so the UI can launch the Storage Access Framework CreateDocument picker.
+     */
+    fun savePdfToDownloads(context: Context, pdfFile: File, fileName: String): Uri? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val safeFileName = if (fileName.endsWith(".pdf", ignoreCase = true)) fileName else "$fileName.pdf"
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, safeFileName)
+            put(MediaStore.Downloads.MIME_TYPE, "application/pdf")
+            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/LEDWallPro")
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+        return try {
+            resolver.openOutputStream(uri)?.use { out ->
+                FileInputStream(pdfFile).use { input -> input.copyTo(out) }
+            }
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            uri
+        } catch (_: Exception) {
+            resolver.delete(uri, null, null)
+            null
+        }
+    }
+
+    fun buildPdfFileName(quoteRef: String): String {
+        val safeName = quoteRef.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "LED_Quote" }
+        return "${safeName}_LED_Quote.pdf"
+    }
+
+    fun copyPdfToUri(context: Context, pdfFile: File, targetUri: Uri): Boolean {
+        return runCatching {
+            val out = context.contentResolver.openOutputStream(targetUri) ?: return false
+            out.use { stream ->
+                FileInputStream(pdfFile).use { input -> input.copyTo(stream) }
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    fun openPdfUri(context: Context, uri: Uri): Boolean {
+        return runCatching {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/pdf")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Open Quotation PDF"))
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun f0(v: Double): String = String.format(Locale.US, "%.0f", if (v.isFinite()) v else 0.0)
+    private fun f1(v: Double): String = String.format(Locale.US, "%.1f", if (v.isFinite()) v else 0.0)
+    private fun f2(v: Double): String = String.format(Locale.US, "%.2f", if (v.isFinite()) v else 0.0)
+}

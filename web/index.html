@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0B0E14" />
+  <meta name="description" content="LED WallPro — Offline-ready LED video wall engineering calculator, pixel pitch specs, field fault diagnostics, installation guide, and GST quotation builder." />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="LED WallPro" />
+  <title>LED WallPro — Engineering &amp; Quote Tool</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon-192.svg" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="top-bar">
+      <div class="brand-cluster">
+        <img id="header-logo" class="brand-logo" src="./icons/icon-192.svg" alt="Company logo" />
+        <div class="brand-titles">
+          <div id="header-brand-name" class="brand-name">Connect Media Solutions</div>
+          <div class="brand-sub">LED WallPro • Field Engineering &amp; Quotes</div>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button id="install-btn" class="icon-btn" type="button" title="Install App / Add to Home Screen" aria-label="Install App">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+          <span>Install</span>
+        </button>
+        <button id="theme-toggle" class="icon-btn" type="button" title="Toggle Dark / Outdoor Daylight Theme" aria-label="Toggle Theme">
+          <span id="theme-icon">☀️</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Tab Panels -->
+    <main class="main-content">
+      <section id="tab-calc" class="tab-panel active" aria-label="Calculator"></section>
+      <section id="tab-pixels" class="tab-panel" aria-label="Pixels &amp; Processor"></section>
+      <section id="tab-view3d" class="tab-panel" aria-label="3D View"></section>
+      <section id="tab-diagnose" class="tab-panel" aria-label="Diagnostics Checklist"></section>
+      <section id="tab-guide" class="tab-panel" aria-label="Installation Guide"></section>
+    </main>
+
+    <!-- Bottom Navigation (Side Rail on Desktop) -->
+    <nav class="bottom-nav" aria-label="Primary Navigation">
+      <button class="nav-btn active" type="button" data-tab="calc">
+        <span class="nav-pill">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="12" x2="10" y2="12"/><line x1="14" y1="12" x2="16" y2="12"/><line x1="8" y1="16" x2="10" y2="16"/><line x1="14" y1="16" x2="16" y2="16"/></svg>
+        </span>
+        <span>Calc</span>
+      </button>
+      <button class="nav-btn" type="button" data-tab="pixels">
+        <span class="nav-pill">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
+        </span>
+        <span>Pixels</span>
+      </button>
+      <button class="nav-btn" type="button" data-tab="view3d">
+        <span class="nav-pill">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="m3 7 9 5 9-5"/><path d="M12 22V12"/></svg>
+        </span>
+        <span>3D</span>
+      </button>
+      <button class="nav-btn" type="button" data-tab="diagnose">
+        <span class="nav-pill">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+        </span>
+        <span>Diagnose</span>
+      </button>
+      <button class="nav-btn" type="button" data-tab="guide">
+        <span class="nav-pill">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        </span>
+        <span>Guide</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Dedicated 1-Page Printable A4 PDF Quote Container -->
+  <div id="print-quote-sheet" aria-hidden="true"></div>
+
+  <!-- Add to Home Screen Guide Modal -->
+  <div id="install-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="install-modal-title">
+    <div class="modal">
+      <div class="card-header">
+        <div>
+          <h2 id="install-modal-title" class="card-title">Install LED WallPro (Offline PWA)</h2>
+          <p class="card-sub">Pin to your phone or desktop for instant offline field access</p>
+        </div>
+        <button id="close-install-modal" class="icon-btn" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="alert info">
+        <strong>Android (Chrome / Edge):</strong> Tap the menu (⋮) → <em>Add to Home screen</em> or <em>Install app</em>.
+      </div>
+      <div class="alert">
+        <strong>iPhone / iPad (Safari):</strong> Tap the <em>Share</em> icon (□↑) → scroll down → <em>Add to Home Screen</em>.
+      </div>
+      <div class="spec-list">
+        <div class="spec-row"><span class="spec-k">Works Offline</span><span class="spec-v">Yes (Service Worker cached)</span></div>
+        <div class="spec-row"><span class="spec-k">Hosted Subdomain</span><span class="spec-v">calc.connectmediasolutions.in</span></div>
+      </div>
+      <button id="native-install-trigger" class="btn primary hidden" type="button">Install Now</button>
+      <button id="done-install-modal" class="btn" type="button">Got it</button>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
