@@ -26,8 +26,72 @@ import {
   suggestCostPerSqFtInr,
 } from './engine.js';
 import { mount3DViewport, renderSnapshotDataUrl } from './viewer3d.js';
+import {
+  deleteSavedProject,
+  fetchUserProfile,
+  formatExpiryDate,
+  getEntitlements,
+  initAuthListener,
+  installDefaultRazorpayHook,
+  listSavedProjects,
+  PRO_PRICING,
+  sanitizeLogoUrl,
+  saveProjectToCloud,
+  signInWithEmail,
+  signOutUser,
+  signUpWithEmail,
+  updateWhiteLabelProfile,
+} from './auth.js';
 
 const STORAGE_KEY = 'led_wallpro_pwa_v1';
+
+const ENTERPRISE_RATE_PRESETS = [
+  { id: 'retail', label: 'Retail Std', marginPct: 22, structurePerSqFtInr: 650, installInr: 25000, gstPct: 18 },
+  { id: 'govt', label: 'Corp / Govt', marginPct: 16, structurePerSqFtInr: 780, installInr: 35000, gstPct: 18 },
+  { id: 'partner', label: 'Channel Partner', marginPct: 12, structurePerSqFtInr: 580, installInr: 20000, gstPct: 18 },
+  { id: 'rental', label: 'Rental / Event', marginPct: 28, structurePerSqFtInr: 450, installInr: 30000, gstPct: 18 },
+];
+
+// Runtime-only auth & subscription state (never cached in localStorage so Pro cannot be spoofed)
+const authState = {
+  user: null,
+  profile: null,
+  savedProjects: [],
+  authMode: 'signin',
+  selectedPlan: 'yearly',
+  activeTeamPreset: '',
+};
+
+function getEnt() {
+  return getEntitlements(authState.profile);
+}
+
+function getEffectiveBrand() {
+  const ent = getEnt();
+  if (ent.isPro && authState.profile) {
+    const remoteLogo = sanitizeLogoUrl(authState.profile.logo_url);
+    const localLogo = state.brand.logoDataUrl && state.brand.logoDataUrl.startsWith('data:image/')
+      ? state.brand.logoDataUrl
+      : '';
+    return {
+      ...state.brand,
+      displayName: authState.profile.company_name || 'Connect Media Solutions',
+      gstin: authState.profile.company_gst || state.brand.gstin,
+      logoSrc: remoteLogo || localLogo || './icons/cms-logo.png',
+      isCloudWhiteLabel: Boolean(authState.profile.company_name || authState.profile.company_gst || remoteLogo),
+    };
+  }
+  const localLogo = state.brand.logoDataUrl && state.brand.logoDataUrl.startsWith('data:image/')
+    ? state.brand.logoDataUrl
+    : '';
+  return {
+    ...state.brand,
+    displayName: getDisplayBrandName(state.brand) || 'Connect Media Solutions',
+    gstin: state.brand.gstin,
+    logoSrc: localLogo || './icons/cms-logo.png',
+    isCloudWhiteLabel: false,
+  };
+}
 
 const DEFAULT_STATE = {
   theme: 'dark',
@@ -161,15 +225,61 @@ function applyTheme() {
 function applyHeaderBranding() {
   const nameEl = document.getElementById('header-brand-name');
   const logoEl = document.getElementById('header-logo');
-  if (nameEl) nameEl.textContent = getDisplayBrandName(state.brand);
+  const eff = getEffectiveBrand();
+  if (nameEl) nameEl.textContent = eff.displayName;
   if (logoEl) {
-    logoEl.src = state.brand.logoDataUrl && state.brand.logoDataUrl.startsWith('data:image/')
-      ? state.brand.logoDataUrl
-      : './icons/cms-logo.png';
+    logoEl.src = eff.logoSrc;
+    logoEl.onerror = () => {
+      if (logoEl.getAttribute('src') !== './icons/cms-logo.png') {
+        logoEl.src = './icons/cms-logo.png';
+      }
+    };
   }
 }
 
+function syncEntitlementUI() {
+  const ent = getEnt();
+  const authBtn = document.getElementById('auth-header-btn');
+  const authLabel = document.getElementById('auth-header-label');
+  const tierBadge = document.getElementById('auth-tier-badge');
+  const exportLock = document.getElementById('export-lock-dot');
+  const nav3dLock = document.getElementById('nav-3d-lock');
+
+  if (authBtn && authLabel && tierBadge) {
+    authBtn.classList.toggle('signed-in', Boolean(authState.user));
+    authBtn.classList.toggle('is-pro', ent.isPro && !ent.isEnterprise);
+    authBtn.classList.toggle('is-enterprise', ent.isEnterprise);
+
+    if (authState.user) {
+      const shortUser = (authState.user.email || 'Account').split('@')[0].slice(0, 10);
+      authLabel.textContent = shortUser;
+      tierBadge.classList.remove('hidden');
+      if (ent.isEnterprise) {
+        tierBadge.textContent = 'ENTERPRISE';
+        tierBadge.className = 'tier-pill enterprise';
+      } else if (ent.isPro) {
+        tierBadge.textContent = 'PRO';
+        tierBadge.className = 'tier-pill pro';
+      } else {
+        tierBadge.textContent = 'FREE';
+        tierBadge.className = 'tier-pill';
+      }
+    } else {
+      authLabel.textContent = 'Sign In';
+      tierBadge.classList.add('hidden');
+    }
+  }
+
+  exportLock?.classList.toggle('hidden', ent.isPro);
+  nav3dLock?.classList.toggle('hidden', ent.isPro);
+  applyHeaderBranding();
+}
+
 function switchTab(tabId) {
+  if (tabId === 'view3d' && !getEnt().isPro) {
+    openUpgradeModal('Interactive 3D View');
+    return;
+  }
   if (tabId !== 'view3d' && unmount3D) {
     unmount3D();
     unmount3D = null;
@@ -278,7 +388,9 @@ function buildQrSvg(text, size = 68) {
 function renderCalcTab(report, quote) {
   const el = document.getElementById('tab-calc');
   const envPitches = PIXEL_PITCHES.filter((p) => p.env === state.input.env);
-  const displayBrand = getDisplayBrandName(state.brand);
+  const effBrand = getEffectiveBrand();
+  const displayBrand = effBrand.displayName;
+  const ent = getEnt();
 
   el.innerHTML = `
     <div id="calc-live-outputs" style="display:flex;flex-direction:column;gap:14px;">
@@ -424,8 +536,20 @@ function renderCalcTab(report, quote) {
           <h2 class="card-title">Client Quote &amp; Export</h2>
           <p class="card-sub">${esc(displayBrand)} • HSN ${esc(state.brand.hsnCode)}</p>
         </div>
-        <span class="badge ${state.pricing.isInternalView ? 'amber' : 'green'}">${state.pricing.isInternalView ? 'INTERNAL' : 'CLIENT VIEW'}</span>
+        <span class="badge ${ent.isEnterprise ? 'amber' : state.pricing.isInternalView ? 'amber' : 'green'}">${ent.isEnterprise ? 'ENTERPRISE' : state.pricing.isInternalView ? 'INTERNAL' : ent.isPro ? 'PRO VIEW' : 'LOCKED'}</span>
       </div>
+
+      ${ent.isEnterprise ? `
+        <div class="enterprise-rate-strip">
+          <div class="label-row">
+            <span>🏢 Team Rate-Card Presets</span>
+            <span class="badge amber">ENTERPRISE</span>
+          </div>
+          <div class="chip-row">
+            ${ENTERPRISE_RATE_PRESETS.map((tp) => `<button type="button" class="chip ${authState.activeTeamPreset === tp.id ? 'active' : ''}" data-team-preset="${tp.id}">${esc(tp.label)} (${tp.marginPct}%)</button>`).join('')}
+          </div>
+        </div>
+      ` : ''}
 
       <div class="segmented" role="group" aria-label="Currency">
         <button type="button" data-curr="INR" class="${state.pricing.currency === 'INR' ? 'active' : ''}">INR (₹)</button>
@@ -488,9 +612,10 @@ function renderCalcTab(report, quote) {
       <div id="quote-live-summary">${buildQuoteSummaryHtml(report, quote)}</div>
 
       <div class="btn-row">
-        <button id="btn-print-quote" class="btn primary" type="button">🖨️ ${state.pricing.include3dViews ? 'Export 2-Page PDF (w/ 3D)' : 'Export 1-Page PDF'}</button>
-        <button id="btn-download-quote" class="btn" type="button">⬇️ Download Quote</button>
-        <button id="btn-whatsapp" class="btn success" type="button">📋 WhatsApp</button>
+        <button id="btn-print-quote" class="btn primary" type="button">${ent.isPro ? '🖨️' : '🔒'} ${state.pricing.include3dViews ? 'Export 2-Page PDF (w/ 3D)' : 'Export 1-Page PDF'}</button>
+        <button id="btn-download-quote" class="btn" type="button">${ent.isPro ? '⬇️' : '🔒'} Download Quote</button>
+        <button id="btn-save-project" class="btn" type="button">${ent.isPro ? '💾' : '🔒'} Save Project</button>
+        <button id="btn-whatsapp" class="btn success" type="button">${ent.isPro ? '📋' : '🔒'} WhatsApp</button>
       </div>
 
       <!-- White-Label Branding Settings -->
@@ -590,9 +715,10 @@ function buildCalcOutputsHtml(r) {
       </div>
     </div>
 
-    <!-- Quick Export Strip -->
+    <!-- Quick Export & Save Strip -->
     <div class="quick-export-bar" role="region" aria-label="Quick Export Actions">
-      <button id="btn-quick-export" class="btn primary" type="button">⬇️ Export Quote &amp; PDF</button>
+      <button id="btn-quick-export" class="btn primary" type="button">${getEnt().isPro ? '⬇️' : '🔒'} Export Quote &amp; PDF</button>
+      <button id="btn-quick-save" class="chip" type="button">${getEnt().isPro ? '💾 Save' : '🔒 Save'}</button>
       <button id="btn-quick-toggle-3d" class="chip ${state.pricing.include3dViews ? 'active' : ''}" type="button" title="Toggle Page 2 multi-angle 3D preview inside PDF quote">
         ${state.pricing.include3dViews ? '✓ Page 2: 3D ON' : '+ Page 2: 3D OFF'}
       </button>
@@ -690,6 +816,43 @@ function getBomIconSvg(icon) {
 function buildProjectSolutionHtml(r) {
   const ps = r.projectSolution;
   if (!ps) return '';
+  if (!getEnt().isPro) {
+    return `
+      <div class="card accent-cyan locked-card" id="project-solution-locked" role="button" tabindex="0" aria-label="Unlock Project Solution and BOM Details">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Project Solution &amp; BOM Details</h2>
+            <p class="card-sub">Controller, receiving cards, cabling &amp; cloud software stack</p>
+          </div>
+          <span class="badge amber">🔒 PRO</span>
+        </div>
+        <div class="locked-card-preview" aria-hidden="true">
+          <div class="ps-hw-grid">
+            <div class="ps-hw-box">
+              <div class="ps-hw-kicker">CONTROLLER RECOMMENDATION</div>
+              <div class="ps-hw-title">NovaStar VX / TB Series</div>
+              <div class="ps-hw-sub">Pixel capacity &amp; load balancing bar</div>
+            </div>
+            <div class="ps-hw-box">
+              <div class="ps-hw-kicker">RECEIVING CARDS</div>
+              <div class="ps-hw-title">XX× MRV416-N / R512T</div>
+              <div class="ps-hw-sub">Auto HUB75E &amp; resolution groups</div>
+            </div>
+          </div>
+          <div class="bom-grid" style="margin-top:8px;">
+            <div class="bom-card"><div class="bom-info"><div class="bom-qty">XX pcs</div><div class="bom-name">Long Ethernet</div></div></div>
+            <div class="bom-card"><div class="bom-info"><div class="bom-qty">XX pcs</div><div class="bom-name">FRC Cables</div></div></div>
+            <div class="bom-card"><div class="bom-info"><div class="bom-qty">XX pcs</div><div class="bom-name">SMPS (+20%)</div></div></div>
+          </div>
+        </div>
+        <div class="locked-overlay">
+          <strong>🔒 Unlock Project Solution &amp; BOM</strong>
+          <span>Get automatic NovaStar / Huidu controller selection, exact receiving card count, cabling BOM &amp; SMPS headroom.</span>
+          <button type="button" class="btn primary" data-open-upgrade="Project Solution &amp; BOM Details">Upgrade to Pro — ₹99/mo</button>
+        </div>
+      </div>
+    `;
+  }
   const maxPxM = f2(ps.controller.maxPx / 1e6);
   const usedPxM = f2(r.totalPixels / 1e6);
   const ctrlTitle = `${ps.controllerQty > 1 ? `${ps.controllerQty}× ` : ''}${ps.controller.brand} ${ps.controller.model}`;
@@ -813,7 +976,12 @@ function buildQuoteSummaryHtml(r, q) {
 
 function bindDynamicOutputEvents() {
   document.getElementById('btn-quick-export')?.addEventListener('click', openExportModal);
+  document.getElementById('btn-quick-save')?.addEventListener('click', handleSaveCurrentProject);
   document.getElementById('btn-quick-toggle-3d')?.addEventListener('click', () => {
+    if (!getEnt().isPro) {
+      openUpgradeModal('3D Views in PDF Quote');
+      return;
+    }
     state.pricing.include3dViews = !state.pricing.include3dViews;
     saveState();
     syncInclude3dUI();
@@ -824,8 +992,23 @@ function bindDynamicOutputEvents() {
     document.getElementById('quote-export-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 
+  const lockedBom = document.getElementById('project-solution-locked');
+  if (lockedBom) {
+    lockedBom.addEventListener('click', () => openUpgradeModal('Project Solution & BOM Details'));
+    lockedBom.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openUpgradeModal('Project Solution & BOM Details');
+      }
+    });
+  }
+
   document.querySelectorAll('[data-ctrl-brand]').forEach((el) => {
     el.addEventListener('click', () => {
+      if (!getEnt().isPro) {
+        openUpgradeModal('Project Solution & BOM Details');
+        return;
+      }
       state.input.controllerBrand = el.dataset.ctrlBrand === 'HUIDU' ? 'HUIDU' : 'NOVASTAR';
       saveState();
       updateCalcLiveOutputs();
@@ -928,7 +1111,17 @@ function bindCalcEvents() {
   bindChk('chk-coastal', (v) => { state.input.isCoastal = v; }, false);
   bindChk('chk-monsoon', (v) => { state.input.isMonsoon = v; }, false);
   bindChk('chk-internal', (v) => { state.pricing.isInternalView = v; });
-  bindChk('chk-include-3d', (v) => { state.pricing.include3dViews = v; syncInclude3dUI(); }, false);
+  document.getElementById('chk-include-3d')?.addEventListener('change', (e) => {
+    if (!getEnt().isPro) {
+      e.target.checked = false;
+      openUpgradeModal('3D Views in PDF Quote');
+      return;
+    }
+    state.pricing.include3dViews = e.target.checked;
+    saveState();
+    syncInclude3dUI();
+    updateCalcLiveOutputs();
+  });
   bindChk('chk-whitelabel', (v) => { state.brand.whiteLabelActive = v; });
   bindChk('chk-qr', (v) => { state.brand.showQr = v; }, false);
 
@@ -1042,8 +1235,25 @@ function bindCalcEvents() {
     });
   }
 
+  document.querySelectorAll('[data-team-preset]').forEach((b) => {
+    b.addEventListener('click', () => {
+      if (!getEnt().isEnterprise) return;
+      const preset = ENTERPRISE_RATE_PRESETS.find((x) => x.id === b.dataset.teamPreset);
+      if (!preset) return;
+      authState.activeTeamPreset = preset.id;
+      state.pricing.marginPct = preset.marginPct;
+      state.pricing.structurePerSqFtInr = preset.structurePerSqFtInr;
+      state.pricing.installInr = preset.installInr;
+      state.pricing.gstPct = preset.gstPct;
+      saveState();
+      renderActiveTab();
+      showToast(`Applied ${preset.label} team rate-card`);
+    });
+  });
+
   document.getElementById('btn-print-quote')?.addEventListener('click', exportQuotePdf);
   document.getElementById('btn-download-quote')?.addEventListener('click', exportQuoteHtml);
+  document.getElementById('btn-save-project')?.addEventListener('click', handleSaveCurrentProject);
   document.getElementById('btn-whatsapp')?.addEventListener('click', copyWhatsAppQuote);
 }
 
@@ -1607,12 +1817,11 @@ function renderGuideTab() {
 function renderPrintQuote(r, q) {
   const sheet = document.getElementById('print-quote-sheet');
   if (!sheet) return;
-  const brandName = getDisplayBrandName(state.brand);
-  const logoSrc = state.brand.logoDataUrl && state.brand.logoDataUrl.startsWith('data:image/')
-    ? state.brand.logoDataUrl
-    : './icons/cms-logo.png';
+  const eff = getEffectiveBrand();
+  const brandName = eff.displayName || 'Connect Media Solutions';
+  const logoSrc = eff.logoSrc;
   const dateStr = new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
-  const gstLine = state.brand.gstin ? ` • GSTIN: ${esc(state.brand.gstin)}` : '';
+  const gstLine = eff.gstin ? ` • GSTIN: ${esc(eff.gstin)}` : '';
 
   sheet.innerHTML = `
     <div class="pq-header">
@@ -1864,14 +2073,22 @@ async function copyTextToClipboard(txt, successMsg) {
 }
 
 function copyWhatsAppQuote() {
+  if (!getEnt().isPro) {
+    openUpgradeModal('White-Label Quote & WhatsApp Export');
+    return;
+  }
   const r = calculateWall(state.input, state.spares);
   const q = calculateQuote(r, state.pricing);
-  const txt = buildWhatsAppSummary(r, state.pricing, q, state.brand, state.input.buildName);
+  const eff = getEffectiveBrand();
+  const brandPayload = { ...state.brand, companyName: eff.displayName, whiteLabelActive: false, gstin: eff.gstin };
+  const txt = buildWhatsAppSummary(r, state.pricing, q, brandPayload, state.input.buildName);
   copyTextToClipboard(txt, 'WhatsApp summary copied!');
 }
 
 function syncInclude3dUI() {
   const on = Boolean(state.pricing.include3dViews);
+  const isProUser = getEnt().isPro;
+  const lockIcon = isProUser ? '🖨️' : '🔒';
   const pdfLabel = on ? 'Export 2-Page PDF (w/ 3D)' : 'Export 1-Page PDF';
 
   const calcChk = document.getElementById('chk-include-3d');
@@ -1890,7 +2107,7 @@ function syncInclude3dUI() {
   }
 
   const calcPrintBtn = document.getElementById('btn-print-quote');
-  if (calcPrintBtn) calcPrintBtn.textContent = `🖨️ ${pdfLabel}`;
+  if (calcPrintBtn) calcPrintBtn.textContent = `${lockIcon} ${pdfLabel}`;
 
   const modalPrintBtn = document.getElementById('exp-print-pdf');
   if (modalPrintBtn) {
@@ -1906,6 +2123,10 @@ function syncInclude3dUI() {
 }
 
 function openExportModal() {
+  if (!getEnt().isPro) {
+    openUpgradeModal('Export Quote & PDF');
+    return;
+  }
   const modal = document.getElementById('export-modal');
   if (!modal) return;
   const r = calculateWall(state.input, state.spares);
@@ -1931,6 +2152,10 @@ function closeExportModal() {
 }
 
 function exportQuotePdf() {
+  if (!getEnt().isPro) {
+    openUpgradeModal('Export Quote & PDF');
+    return;
+  }
   closeExportModal();
   const r = calculateWall(state.input, state.spares);
   renderPrintQuote(r, calculateQuote(r, state.pricing));
@@ -1938,17 +2163,23 @@ function exportQuotePdf() {
 }
 
 async function exportQuoteHtml() {
+  if (!getEnt().isPro) {
+    openUpgradeModal('White-Label Quote Export');
+    return;
+  }
   const r = calculateWall(state.input, state.spares);
   const q = calculateQuote(r, state.pricing);
   renderPrintQuote(r, q);
   const sheet = document.getElementById('print-quote-sheet');
   if (!sheet) return;
-  const logoDataUrl = await resolveLogoDataUrl();
   let bodyHtml = sheet.innerHTML;
-  if (logoDataUrl.startsWith('data:image/')) {
-    bodyHtml = bodyHtml.replaceAll('src="./icons/cms-logo.png"', `src="${logoDataUrl}"`);
+  if (bodyHtml.includes('src="./icons/cms-logo.png"')) {
+    const logoDataUrl = await resolveLogoDataUrl();
+    if (logoDataUrl.startsWith('data:image/')) {
+      bodyHtml = bodyHtml.replaceAll('src="./icons/cms-logo.png"', `src="${logoDataUrl}"`);
+    }
   }
-  const title = `${getDisplayBrandName(state.brand)} — ${state.pricing.quoteRef}`;
+  const title = `${getEffectiveBrand().displayName} — ${state.pricing.quoteRef}`;
   const doc = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -2012,15 +2243,25 @@ async function exportQuoteHtml() {
 }
 
 function exportSpecSheetTxt() {
+  if (!getEnt().isPro) {
+    openUpgradeModal('Export Spec Sheet');
+    return;
+  }
   const r = calculateWall(state.input, state.spares);
   const q = calculateQuote(r, state.pricing);
-  const txt = buildWhatsAppSummary(r, state.pricing, q, state.brand, state.input.buildName);
+  const eff = getEffectiveBrand();
+  const brandPayload = { ...state.brand, companyName: eff.displayName, whiteLabelActive: false, gstin: eff.gstin };
+  const txt = buildWhatsAppSummary(r, state.pricing, q, brandPayload, state.input.buildName);
   const fname = `${safeFilenamePart(state.pricing.quoteRef)}_Specs.txt`;
   triggerFileDownload(txt, fname, 'text/plain;charset=utf-8');
   showToast(`Downloaded ${fname}`);
 }
 
 function export3DSnapshotPng() {
+  if (!getEnt().isPro) {
+    openUpgradeModal('3D Wall Image Export');
+    return;
+  }
   const r = calculateWall(state.input, state.spares);
   const dataUrl = renderSnapshotDataUrl(r, state.view3d, 1280, 760);
   if (!dataUrl || !dataUrl.startsWith('data:image/png')) {
@@ -2036,10 +2277,280 @@ function export3DSnapshotPng() {
   showToast(`Downloaded ${fname}`);
 }
 
+// ── SAAS MODALS: AUTH, UPGRADE, WHITE-LABEL PROFILE & SAVED PROJECTS ────────
+function setFeedback(id, msg, variant = 'info') {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (!msg) {
+    el.classList.add('hidden');
+    el.textContent = '';
+    return;
+  }
+  el.textContent = msg;
+  el.className = `alert ${variant}`;
+  el.classList.remove('hidden');
+}
+
+function setAuthMode(mode) {
+  authState.authMode = mode === 'signup' ? 'signup' : 'signin';
+  document.getElementById('auth-tab-signin')?.classList.toggle('active', authState.authMode === 'signin');
+  document.getElementById('auth-tab-signup')?.classList.toggle('active', authState.authMode === 'signup');
+  const titleEl = document.getElementById('auth-modal-title');
+  const btnEl = document.getElementById('auth-submit-btn');
+  const pwdEl = document.getElementById('auth-password');
+  if (titleEl) titleEl.textContent = authState.authMode === 'signup' ? 'Create Your Account' : 'Sign In to LED WallPro';
+  if (btnEl) btnEl.textContent = authState.authMode === 'signup' ? 'Create Account' : 'Sign In';
+  if (pwdEl) pwdEl.setAttribute('autocomplete', authState.authMode === 'signup' ? 'new-password' : 'current-password');
+  setFeedback('auth-feedback', '');
+}
+
+function openAuthModal(mode = 'signin') {
+  setAuthMode(mode);
+  document.getElementById('auth-modal')?.classList.remove('hidden');
+  setTimeout(() => document.getElementById('auth-email')?.focus(), 60);
+}
+
+function closeAuthModal() {
+  document.getElementById('auth-modal')?.classList.add('hidden');
+}
+
+function selectUpgradePlan(plan) {
+  authState.selectedPlan = plan === 'monthly' ? 'monthly' : 'yearly';
+  document.querySelectorAll('[data-plan-choice]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.planChoice === authState.selectedPlan);
+  });
+  const btn = document.getElementById('btn-razorpay-checkout');
+  const meta = PRO_PRICING[authState.selectedPlan];
+  if (btn && meta) {
+    btn.textContent = `💳 Pay ₹${meta.priceInr}${meta.period} with Razorpay / UPI`;
+  }
+}
+
+function openUpgradeModal(featureName = 'Pro features') {
+  const sub = document.getElementById('upgrade-feature-sub');
+  if (sub) {
+    sub.textContent = `${featureName} requires Pro (₹99/mo or ₹999/yr).`;
+  }
+  const signInBtn = document.getElementById('btn-upgrade-signin');
+  if (signInBtn) {
+    signInBtn.classList.toggle('hidden', Boolean(authState.user));
+  }
+  setFeedback('upgrade-feedback', '');
+  selectUpgradePlan(authState.selectedPlan);
+  document.getElementById('upgrade-modal')?.classList.remove('hidden');
+}
+
+function closeUpgradeModal() {
+  document.getElementById('upgrade-modal')?.classList.add('hidden');
+}
+
+function updateLogoPreviewUI(rawUrl) {
+  const wrap = document.getElementById('prof-logo-preview-wrap');
+  const img = document.getElementById('prof-logo-preview');
+  const safe = sanitizeLogoUrl(rawUrl);
+  if (!wrap || !img) return;
+  if (!safe) {
+    wrap.classList.add('hidden');
+    img.removeAttribute('src');
+    return;
+  }
+  img.src = safe;
+  img.onerror = () => { wrap.classList.add('hidden'); };
+  wrap.classList.remove('hidden');
+}
+
+function renderSavedProjectsList() {
+  const container = document.getElementById('saved-projects-list');
+  if (!container) return;
+  const ent = getEnt();
+  if (!ent.isPro) {
+    container.innerHTML = `<div class="card-sub">Upgrade to Pro to save and sync LED wall configurations in the cloud.</div>`;
+    return;
+  }
+  if (!authState.savedProjects.length) {
+    container.innerHTML = `<div class="card-sub">No saved cloud projects yet. Click <strong>Save Current Wall</strong> to store your first project.</div>`;
+    return;
+  }
+  container.innerHTML = authState.savedProjects.map((proj) => {
+    const cfg = proj.config || {};
+    const dt = proj.created_at ? new Date(proj.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : '';
+    const dim = cfg.input ? `${roundClean(cfg.input.width)}×${roundClean(cfg.input.height)} ${cfg.input.unit || 'ft'}` : '';
+    return `
+      <div class="saved-proj-item">
+        <div class="saved-proj-meta">
+          <div class="saved-proj-title">${esc(proj.project_name || 'Saved LED Wall')}</div>
+          <div class="saved-proj-sub">${esc([dim, cfg.input?.pitchId?.toUpperCase(), dt].filter(Boolean).join(' • '))}</div>
+        </div>
+        <div class="saved-proj-actions">
+          <button type="button" class="chip" data-load-proj="${esc(proj.id)}">Load</button>
+          <button type="button" class="chip" data-del-proj="${esc(proj.id)}" aria-label="Delete project">🗑️</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  container.querySelectorAll('[data-load-proj]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const found = authState.savedProjects.find((p) => String(p.id) === String(btn.dataset.loadProj));
+      if (!found?.config) return;
+      const cfg = found.config;
+      if (cfg.input) state.input = { ...state.input, ...cfg.input };
+      if (cfg.spares) state.spares = { ...state.spares, ...cfg.spares };
+      if (cfg.pricing) state.pricing = { ...state.pricing, ...cfg.pricing };
+      saveState();
+      closeProfileModal();
+      renderActiveTab();
+      showToast(`Loaded "${found.project_name}"`);
+    });
+  });
+
+  container.querySelectorAll('[data-del-proj]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!authState.user) return;
+      const id = btn.dataset.delProj;
+      const { error } = await deleteSavedProject(authState.user.id, id);
+      if (error) {
+        showToast(error.message || 'Could not delete project');
+        return;
+      }
+      authState.savedProjects = authState.savedProjects.filter((p) => String(p.id) !== String(id));
+      renderSavedProjectsList();
+      showToast('Project deleted');
+    });
+  });
+}
+
+async function openProfileModal() {
+  if (!authState.user) {
+    openAuthModal('signin');
+    return;
+  }
+  const ent = getEnt();
+  const emailSub = document.getElementById('profile-email-sub');
+  const planCard = document.getElementById('profile-plan-card');
+  const brandBadge = document.getElementById('profile-brand-badge');
+  const brandLocked = document.getElementById('profile-brand-locked');
+  const upgradeBtn = document.getElementById('btn-profile-upgrade');
+  const nameInp = document.getElementById('prof-company-name');
+  const gstInp = document.getElementById('prof-company-gst');
+  const logoInp = document.getElementById('prof-logo-url');
+  const saveBrandBtn = document.getElementById('btn-save-brand-profile');
+
+  if (emailSub) emailSub.textContent = authState.user.email || 'Signed in';
+
+  const statusText = authState.profile?.subscription_status || 'inactive';
+  const tierLabel = ent.isEnterprise ? 'ENTERPRISE' : ent.isPro ? 'PRO' : (authState.profile?.plan_tier || 'free').toUpperCase();
+  const expiryText = formatExpiryDate(authState.profile?.expires_at);
+
+  if (planCard) {
+    planCard.className = `plan-status-box ${ent.isEnterprise ? 'enterprise' : ent.isPro ? 'pro' : ''}`;
+    planCard.innerHTML = `
+      <div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <strong>${esc(tierLabel)} Plan</strong>
+          <span class="badge ${ent.isEnterprise ? 'amber' : ent.isPro ? 'green' : ''}">${esc(statusText.toUpperCase())}</span>
+        </div>
+        <div class="card-sub" style="margin-top:3px;">Expires: <span class="mono">${esc(expiryText)}</span></div>
+      </div>
+      <span class="badge ${ent.isPro ? 'green' : 'amber'}">${ent.isPro ? 'UNLOCKED' : 'FREE'}</span>
+    `;
+  }
+
+  if (brandBadge) {
+    brandBadge.textContent = ent.isEnterprise ? 'ENTERPRISE' : 'PRO';
+    brandBadge.className = `badge ${ent.isEnterprise ? 'amber' : ent.isPro ? 'green' : ''}`;
+  }
+  brandLocked?.classList.toggle('hidden', ent.isPro);
+  upgradeBtn?.classList.toggle('hidden', ent.isPro);
+
+  const disableInputs = !ent.isPro;
+  if (nameInp) { nameInp.value = authState.profile?.company_name || ''; nameInp.disabled = disableInputs; }
+  if (gstInp) { gstInp.value = authState.profile?.company_gst || ''; gstInp.disabled = disableInputs; }
+  if (logoInp) { logoInp.value = authState.profile?.logo_url || ''; logoInp.disabled = disableInputs; }
+  if (saveBrandBtn) saveBrandBtn.disabled = disableInputs;
+  updateLogoPreviewUI(authState.profile?.logo_url || '');
+  setFeedback('brand-save-feedback', '');
+
+  renderSavedProjectsList();
+  document.getElementById('profile-modal')?.classList.remove('hidden');
+
+  if (ent.isPro) {
+    const { projects } = await listSavedProjects(authState.user.id);
+    authState.savedProjects = projects;
+    renderSavedProjectsList();
+  }
+}
+
+function closeProfileModal() {
+  document.getElementById('profile-modal')?.classList.add('hidden');
+}
+
+async function handleSaveCurrentProject() {
+  if (!getEnt().isPro) {
+    openUpgradeModal('Save Project to Cloud');
+    return;
+  }
+  if (!authState.user) {
+    openAuthModal('signin');
+    return;
+  }
+  const projectName = state.input.buildName?.trim() || `${state.pricing.clientName || 'LED Wall'} (${state.input.pitchId})`;
+  const snapshot = {
+    input: { ...state.input },
+    spares: { ...state.spares },
+    pricing: { ...state.pricing },
+  };
+  const { project, error } = await saveProjectToCloud(authState.user.id, projectName, snapshot);
+  if (error) {
+    showToast(`Save failed: ${error.message || 'Check saved_projects table/RLS'}`);
+    return;
+  }
+  if (project) {
+    authState.savedProjects = [project, ...authState.savedProjects.filter((p) => p.id !== project.id)];
+    renderSavedProjectsList();
+  }
+  showToast(`Saved "${projectName}" to cloud!`);
+}
+
+async function handleSessionChange(session) {
+  authState.user = session?.user || null;
+  if (!authState.user) {
+    authState.profile = null;
+    authState.savedProjects = [];
+    authState.activeTeamPreset = '';
+    syncEntitlementUI();
+    if (state.activeTab === 'view3d') {
+      switchTab('calc');
+      return;
+    }
+    renderActiveTab();
+    return;
+  }
+
+  const { profile } = await fetchUserProfile(authState.user.id);
+  authState.profile = profile;
+  syncEntitlementUI();
+
+  if (!getEnt().isPro && state.activeTab === 'view3d') {
+    switchTab('calc');
+    return;
+  }
+  renderActiveTab();
+}
+
 // ── INIT & PWA HOOKS ────────────────────────────────────────────────────────
 function init() {
   applyTheme();
-  applyHeaderBranding();
+  syncEntitlementUI();
+
+  installDefaultRazorpayHook((plan, meta) => {
+    setFeedback(
+      'upgrade-feedback',
+      `Razorpay / UPI hook triggered for ${meta.label} (₹${meta.priceInr}${meta.period}). Connect window.openRazorpayCheckout('${plan}') to your Razorpay Checkout order API to complete live payment.`,
+      'info'
+    );
+    showToast(`Opening ${meta.label} checkout (₹${meta.priceInr}${meta.period})...`);
+  });
 
   document.querySelectorAll('.nav-btn').forEach((b) => {
     b.addEventListener('click', () => switchTab(b.dataset.tab));
@@ -2051,12 +2562,123 @@ function init() {
     applyTheme();
   });
 
+  // Header Auth / Profile Button
+  document.getElementById('auth-header-btn')?.addEventListener('click', () => {
+    if (authState.user) openProfileModal();
+    else openAuthModal('signin');
+  });
+
+  // Auth Modal Wiring
+  const authModal = document.getElementById('auth-modal');
+  document.getElementById('close-auth-modal')?.addEventListener('click', closeAuthModal);
+  authModal?.addEventListener('click', (e) => { if (e.target === authModal) closeAuthModal(); });
+  document.querySelectorAll('[data-auth-mode]').forEach((b) => {
+    b.addEventListener('click', () => setAuthMode(b.dataset.authMode));
+  });
+  document.getElementById('auth-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const email = document.getElementById('auth-email')?.value.trim() || '';
+    const password = document.getElementById('auth-password')?.value || '';
+    if (!email || password.length < 6) {
+      setFeedback('auth-feedback', 'Enter a valid email and password (min. 6 characters).', 'danger');
+      return;
+    }
+    const submitBtn = document.getElementById('auth-submit-btn');
+    if (submitBtn) submitBtn.disabled = true;
+    setFeedback('auth-feedback', '');
+    try {
+      const fn = authState.authMode === 'signup' ? signUpWithEmail : signInWithEmail;
+      const { data, error } = await fn(email, password);
+      if (error) {
+        setFeedback('auth-feedback', error.message || 'Authentication failed.', 'danger');
+        return;
+      }
+      if (authState.authMode === 'signup' && !data?.session) {
+        setFeedback('auth-feedback', 'Account created! Please check your email inbox to confirm, then Sign In.', 'info');
+        return;
+      }
+      closeAuthModal();
+      showToast(authState.authMode === 'signup' ? 'Welcome to LED WallPro!' : 'Signed in successfully!');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+
+  // Upgrade Modal Wiring
+  const upgradeModal = document.getElementById('upgrade-modal');
+  document.getElementById('close-upgrade-modal')?.addEventListener('click', closeUpgradeModal);
+  upgradeModal?.addEventListener('click', (e) => { if (e.target === upgradeModal) closeUpgradeModal(); });
+  document.querySelectorAll('[data-plan-choice]').forEach((b) => {
+    b.addEventListener('click', () => selectUpgradePlan(b.dataset.planChoice));
+  });
+  document.getElementById('btn-razorpay-checkout')?.addEventListener('click', () => {
+    const plan = authState.selectedPlan === 'monthly' ? 'monthly' : 'yearly';
+    if (typeof window.openRazorpayCheckout === 'function') {
+      window.openRazorpayCheckout(plan);
+    }
+  });
+  document.getElementById('btn-upgrade-signin')?.addEventListener('click', () => {
+    closeUpgradeModal();
+    openAuthModal('signin');
+  });
+
+  // Profile / My Brand / Plan Modal Wiring
+  const profileModal = document.getElementById('profile-modal');
+  document.getElementById('close-profile-modal')?.addEventListener('click', closeProfileModal);
+  profileModal?.addEventListener('click', (e) => { if (e.target === profileModal) closeProfileModal(); });
+  document.getElementById('prof-logo-url')?.addEventListener('input', (e) => updateLogoPreviewUI(e.target.value));
+  document.getElementById('brand-profile-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!authState.user || !getEnt().isPro) {
+      openUpgradeModal('White-Label Company Branding');
+      return;
+    }
+    const company_name = document.getElementById('prof-company-name')?.value || '';
+    const company_gst = document.getElementById('prof-company-gst')?.value || '';
+    const logo_url = document.getElementById('prof-logo-url')?.value || '';
+    const btn = document.getElementById('btn-save-brand-profile');
+    if (btn) btn.disabled = true;
+    setFeedback('brand-save-feedback', '');
+    try {
+      const { profile, error } = await updateWhiteLabelProfile(authState.user.id, { company_name, company_gst, logo_url });
+      if (error) {
+        setFeedback('brand-save-feedback', error.message || 'Could not save branding.', 'danger');
+        return;
+      }
+      if (profile) {
+        authState.profile = profile;
+        syncEntitlementUI();
+        renderActiveTab();
+      }
+      setFeedback('brand-save-feedback', 'Saved! Exported PDF quotes will now use this branding.', 'info');
+      showToast('White-label branding saved');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+  document.getElementById('btn-modal-save-project')?.addEventListener('click', handleSaveCurrentProject);
+  document.getElementById('btn-profile-upgrade')?.addEventListener('click', () => {
+    closeProfileModal();
+    openUpgradeModal('Pro Plan Features');
+  });
+  document.getElementById('btn-signout')?.addEventListener('click', async () => {
+    await signOutUser();
+    closeProfileModal();
+    showToast('Signed out');
+  });
+
+  // Export Modal Wiring
   const exportModal = document.getElementById('export-modal');
   document.getElementById('export-btn')?.addEventListener('click', openExportModal);
   document.getElementById('close-export-modal')?.addEventListener('click', closeExportModal);
   document.getElementById('done-export-modal')?.addEventListener('click', closeExportModal);
   exportModal?.addEventListener('click', (e) => { if (e.target === exportModal) closeExportModal(); });
   document.getElementById('exp-chk-include-3d')?.addEventListener('change', (e) => {
+    if (!getEnt().isPro) {
+      e.target.checked = false;
+      openUpgradeModal('3D Views in PDF Quote');
+      return;
+    }
     state.pricing.include3dViews = e.target.checked;
     saveState();
     syncInclude3dUI();
@@ -2100,7 +2722,12 @@ function init() {
     });
   }
 
-  switchTab(state.activeTab || 'calc');
+  // Always start safely on Calc if 3D tab was cached while logged out / Free
+  const initialTab = state.activeTab === 'view3d' && !getEnt().isPro ? 'calc' : (state.activeTab || 'calc');
+  switchTab(initialTab);
+
+  // Restore session & subscribe to Supabase auth changes (async, non-blocking)
+  initAuthListener(handleSessionChange);
 }
 
 init();

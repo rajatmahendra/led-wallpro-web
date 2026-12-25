@@ -13,6 +13,7 @@
   <link rel="icon" type="image/svg+xml" href="./icons/icon-192.svg" />
   <link rel="apple-touch-icon" href="./icons/icon-192.svg" />
   <link rel="stylesheet" href="./styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" crossorigin="anonymous"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -26,9 +27,15 @@
         </div>
       </div>
       <div class="top-actions">
+        <button id="auth-header-btn" class="icon-btn auth-cta" type="button" title="Sign In or Manage Plan &amp; Brand" aria-label="Sign In or Profile">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          <span id="auth-header-label" class="auth-label">Sign In</span>
+          <span id="auth-tier-badge" class="tier-pill hidden">FREE</span>
+        </button>
         <button id="export-btn" class="icon-btn export-cta" type="button" title="Export PDF Quote, 3D Views &amp; WhatsApp Summary" aria-label="Export Quote">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/></svg>
-          <span>Export</span>
+          <span class="export-label">Export</span>
+          <span id="export-lock-dot" class="nav-lock-inline" aria-hidden="true">🔒</span>
         </button>
         <button id="install-btn" class="icon-btn install-cta" type="button" title="Install App / Add to Home Screen" aria-label="Install App">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
@@ -66,6 +73,7 @@
       <button class="nav-btn" type="button" data-tab="view3d">
         <span class="nav-pill">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="m3 7 9 5 9-5"/><path d="M12 22V12"/></svg>
+          <span id="nav-3d-lock" class="nav-lock-badge" aria-label="Pro feature">🔒</span>
         </span>
         <span>3D</span>
       </button>
@@ -149,6 +157,140 @@
 
       <p class="export-tip">Tip: On PDF print dialog, choose <strong>“Save as PDF”</strong> as destination to download the 1-page (or 2-page with 3D) quote PDF.</p>
       <button id="done-export-modal" class="btn" type="button">Close</button>
+    </div>
+  </div>
+
+  <!-- Auth Modal (Login / Sign Up) -->
+  <div id="auth-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+    <div class="modal">
+      <div class="card-header">
+        <div>
+          <h2 id="auth-modal-title" class="card-title">Sign In to LED WallPro</h2>
+          <p class="card-sub">Sync your Pro plan, white-label branding &amp; saved projects</p>
+        </div>
+        <button id="close-auth-modal" class="icon-btn" type="button" aria-label="Close Auth Modal">✕</button>
+      </div>
+
+      <div class="segmented" role="tablist" aria-label="Authentication Mode">
+        <button id="auth-tab-signin" type="button" class="active" data-auth-mode="signin">Sign In</button>
+        <button id="auth-tab-signup" type="button" data-auth-mode="signup">Sign Up</button>
+      </div>
+
+      <form id="auth-form" class="saas-form" novalidate>
+        <div class="field">
+          <label for="auth-email">Email Address</label>
+          <input id="auth-email" type="email" autocomplete="email" placeholder="you@company.com" required />
+        </div>
+        <div class="field">
+          <label for="auth-password">Password</label>
+          <input id="auth-password" type="password" autocomplete="current-password" placeholder="Min. 6 characters" minlength="6" required />
+        </div>
+        <div id="auth-feedback" class="alert hidden" role="alert"></div>
+        <button id="auth-submit-btn" class="btn primary" type="submit">Sign In</button>
+      </form>
+
+      <p class="export-tip">Calculations stay free &amp; private offline. Sign in only to unlock Pro tools, white-label PDF quotes, and cloud project saves.</p>
+    </div>
+  </div>
+
+  <!-- Upgrade to Pro Modal -->
+  <div id="upgrade-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="upgrade-modal-title">
+    <div class="modal">
+      <div class="card-header">
+        <div>
+          <h2 id="upgrade-modal-title" class="card-title">Upgrade to Pro</h2>
+          <p id="upgrade-feature-sub" class="card-sub">Unlock full engineering suite, 3D renders &amp; branded PDF quotes</p>
+        </div>
+        <button id="close-upgrade-modal" class="icon-btn" type="button" aria-label="Close Upgrade Modal">✕</button>
+      </div>
+
+      <div class="plan-picker" role="radiogroup" aria-label="Subscription Plan">
+        <button type="button" class="plan-option active" data-plan-choice="yearly">
+          <span class="plan-tag">BEST VALUE</span>
+          <span class="plan-name">Yearly Pro</span>
+          <span class="plan-price">₹999<small>/yr</small></span>
+          <span class="plan-desc">Save ₹189 • ~₹83/month</span>
+        </button>
+        <button type="button" class="plan-option" data-plan-choice="monthly">
+          <span class="plan-name">Monthly Pro</span>
+          <span class="plan-price">₹99<small>/mo</small></span>
+          <span class="plan-desc">Flexible monthly billing</span>
+        </button>
+      </div>
+
+      <ul class="pro-feature-list">
+        <li>✓ Interactive <strong>3D View</strong> (Full Wall, Magnetic Grid &amp; Rear SMPS)</li>
+        <li>✓ <strong>Project Solution &amp; BOM Details</strong> (Controller, RX, Cables &amp; SMPS)</li>
+        <li>✓ <strong>White-Label PDF Quote Export</strong> with your company name, GST &amp; logo</li>
+        <li>✓ <strong>Cloud Save Projects</strong> synced to your account</li>
+      </ul>
+
+      <div id="upgrade-feedback" class="alert info hidden" role="status"></div>
+
+      <button id="btn-razorpay-checkout" class="btn primary" type="button">💳 Pay with Razorpay / UPI</button>
+      <button id="btn-upgrade-signin" class="btn hidden" type="button">Already subscribed? Sign In</button>
+      <p class="export-tip">After payment verification, your <code>public.profiles</code> row activates automatically across devices.</p>
+    </div>
+  </div>
+
+  <!-- My Brand / Plan & Saved Projects Modal -->
+  <div id="profile-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="profile-modal-title">
+    <div class="modal modal-wide">
+      <div class="card-header">
+        <div>
+          <h2 id="profile-modal-title" class="card-title">My Brand / Plan</h2>
+          <p id="profile-email-sub" class="card-sub">Signed in</p>
+        </div>
+        <button id="close-profile-modal" class="icon-btn" type="button" aria-label="Close Profile Modal">✕</button>
+      </div>
+
+      <div id="profile-plan-card" class="plan-status-box"></div>
+
+      <div class="profile-section">
+        <div class="profile-section-head">
+          <strong>White-Label Company Settings</strong>
+          <span id="profile-brand-badge" class="badge">PRO</span>
+        </div>
+        <p class="card-sub" style="margin:0;">Applied to exported PDF Quote headers. Leave empty to fall back to <em>Connect Media Solutions</em>.</p>
+        <div id="profile-brand-locked" class="alert hidden">
+          Upgrade to <strong>Pro (₹99/mo or ₹999/yr)</strong> to save custom company branding, GSTIN, and logo URL for PDF quotes.
+        </div>
+        <form id="brand-profile-form" class="saas-form" novalidate>
+          <div class="field">
+            <label for="prof-company-name">Company Name</label>
+            <input id="prof-company-name" type="text" placeholder="e.g. Apex Display Systems Pvt Ltd" maxlength="120" />
+          </div>
+          <div class="field">
+            <label for="prof-company-gst">Company GSTIN</label>
+            <input id="prof-company-gst" class="mono" type="text" placeholder="e.g. 27ABCDE1234F1Z5" maxlength="32" />
+          </div>
+          <div class="field">
+            <label for="prof-logo-url">Logo URL (https://)</label>
+            <input id="prof-logo-url" type="url" placeholder="https://yourdomain.com/logo.png" />
+          </div>
+          <div id="prof-logo-preview-wrap" class="logo-preview-row hidden">
+            <img id="prof-logo-preview" alt="White-label logo preview" />
+            <span class="card-sub">Preview (falls back if image fails to load)</span>
+          </div>
+          <div id="brand-save-feedback" class="alert hidden" role="status"></div>
+          <div class="btn-row">
+            <button id="btn-save-brand-profile" class="btn primary" type="submit">Save Brand Settings</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="profile-section">
+        <div class="profile-section-head">
+          <strong>Saved Cloud Projects</strong>
+          <button id="btn-modal-save-project" class="chip" type="button">💾 Save Current Wall</button>
+        </div>
+        <div id="saved-projects-list" class="saved-projects-list"></div>
+      </div>
+
+      <div class="btn-row">
+        <button id="btn-profile-upgrade" class="btn primary hidden" type="button">Upgrade to Pro</button>
+        <button id="btn-signout" class="btn danger-outline" type="button">Sign Out</button>
+      </div>
     </div>
   </div>
 

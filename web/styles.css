@@ -175,10 +175,12 @@ html, body {
   background: var(--cyan);
   color: var(--on-cyan);
 }
-@media (max-width: 480px) {
-  .install-label { display: none; }
-  .icon-btn { padding: 0 9px; }
+@media (max-width: 560px) {
+  .install-label, .export-label { display: none; }
+  .icon-btn { padding: 0 8px; min-width: 40px; min-height: 40px; }
   .brand-sub { font-size: 10px; }
+  .brand-name { font-size: 13.5px; }
+  .auth-label { display: none; }
 }
 
 /* ── MAIN CONTENT ────────────────────────────────────────────────────────── */
@@ -954,6 +956,306 @@ tr.pitch-row:hover { background: var(--elevated); }
   font-weight: 600;
   box-shadow: var(--shadow);
   white-space: nowrap;
+}
+
+.field input[type="password"] {
+  min-height: 44px;
+  width: 100%;
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--outline);
+  background: var(--elevated);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 14px;
+}
+
+/* ── SAAS AUTH, TIER BADGES, GATING & MODALS ─────────────────────────────── */
+.icon-btn.auth-cta {
+  border-color: color-mix(in srgb, var(--outline) 85%, var(--cyan));
+}
+.icon-btn.auth-cta.signed-in {
+  background: var(--elevated);
+}
+.icon-btn.auth-cta.is-pro {
+  border-color: color-mix(in srgb, var(--green) 70%, var(--outline));
+}
+.icon-btn.auth-cta.is-enterprise {
+  border-color: color-mix(in srgb, var(--amber) 80%, var(--outline));
+}
+.tier-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  background: var(--highest);
+  color: var(--text-muted);
+}
+.tier-pill.pro {
+  background: var(--green-container);
+  color: var(--green);
+}
+.tier-pill.enterprise {
+  background: var(--amber-container);
+  color: var(--amber);
+}
+.nav-lock-inline {
+  font-size: 10px;
+  line-height: 1;
+}
+.nav-pill {
+  position: relative;
+}
+.nav-lock-badge {
+  position: absolute;
+  top: -3px;
+  right: 6px;
+  font-size: 9px;
+  line-height: 1;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.8));
+}
+
+.modal.modal-wide {
+  max-width: 520px;
+}
+.saas-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.plan-picker {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.plan-option {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 13px 12px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--outline);
+  background: var(--elevated);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s, background 0.15s;
+}
+.plan-option:hover {
+  border-color: var(--cyan);
+}
+.plan-option.active {
+  border-color: var(--cyan);
+  background: color-mix(in srgb, var(--cyan-container) 45%, var(--elevated));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--cyan) 35%, transparent);
+}
+.plan-tag {
+  position: absolute;
+  top: -9px;
+  right: 10px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--green);
+  color: #052E16;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+.plan-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.plan-price {
+  font-family: var(--font-mono);
+  font-size: 21px;
+  font-weight: 800;
+  color: var(--text);
+}
+.plan-price small {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.plan-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.pro-feature-list {
+  margin: 0;
+  padding: 10px 12px;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-radius: var(--radius-md);
+  background: var(--elevated);
+  border: 1px solid var(--outline);
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.plan-status-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--elevated);
+  border: 1px solid var(--outline);
+}
+.plan-status-box.pro {
+  border-color: color-mix(in srgb, var(--green) 55%, var(--outline));
+  background: color-mix(in srgb, var(--green-container) 30%, var(--elevated));
+}
+.plan-status-box.enterprise {
+  border-color: color-mix(in srgb, var(--amber) 65%, var(--outline));
+  background: color-mix(in srgb, var(--amber-container) 30%, var(--elevated));
+}
+.profile-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--outline);
+}
+.profile-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.logo-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+  border: 1px solid var(--outline);
+}
+.logo-preview-row img {
+  width: 38px;
+  height: 38px;
+  object-fit: contain;
+  border-radius: 6px;
+  background: #ffffff;
+  padding: 2px;
+}
+.saved-projects-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+.saved-proj-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+  border: 1px solid var(--outline);
+}
+.saved-proj-meta {
+  min-width: 0;
+  flex: 1;
+}
+.saved-proj-title {
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.saved-proj-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.saved-proj-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.saved-proj-actions .chip {
+  min-height: 34px;
+  padding: 4px 9px;
+  font-size: 11.5px;
+}
+.btn.danger-outline {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--red) 60%, var(--outline));
+  color: var(--red);
+}
+.btn.danger-outline:hover {
+  background: var(--red-container);
+}
+
+.locked-card {
+  position: relative;
+  overflow: hidden;
+  cursor: pointer;
+}
+.locked-card-preview {
+  filter: blur(4px);
+  opacity: 0.45;
+  pointer-events: none;
+  user-select: none;
+}
+.locked-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px;
+  text-align: center;
+  background: linear-gradient(180deg, rgba(11, 14, 20, 0.45) 0%, rgba(11, 14, 20, 0.86) 100%);
+}
+[data-theme="light"] .locked-overlay {
+  background: linear-gradient(180deg, rgba(242, 245, 249, 0.55) 0%, rgba(242, 245, 249, 0.92) 100%);
+}
+.locked-overlay strong {
+  font-size: 14px;
+  color: var(--text);
+}
+.locked-overlay span {
+  font-size: 12px;
+  color: var(--text-muted);
+  max-width: 340px;
+}
+.locked-overlay .btn {
+  flex: none;
+  min-height: 40px;
+  padding: 8px 16px;
+}
+
+.enterprise-rate-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--amber) 50%, var(--outline));
+  background: color-mix(in srgb, var(--amber-container) 28%, var(--elevated));
+}
+.enterprise-rate-strip .label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
 }
 
 /* ── PRINT / 1-PAGE A4 PDF QUOTATION LAYOUT ──────────────────────────────── */
