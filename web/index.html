@@ -26,9 +26,13 @@
         </div>
       </div>
       <div class="top-actions">
-        <button id="install-btn" class="icon-btn" type="button" title="Install App / Add to Home Screen" aria-label="Install App">
+        <button id="export-btn" class="icon-btn export-cta" type="button" title="Export PDF Quote, 3D Views &amp; WhatsApp Summary" aria-label="Export Quote">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/></svg>
+          <span>Export</span>
+        </button>
+        <button id="install-btn" class="icon-btn install-cta" type="button" title="Install App / Add to Home Screen" aria-label="Install App">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
-          <span>Install</span>
+          <span class="install-label">Install</span>
         </button>
         <button id="theme-toggle" class="icon-btn" type="button" title="Toggle Dark / Outdoor Daylight Theme" aria-label="Toggle Theme">
           <span id="theme-icon">☀️</span>
@@ -105,6 +109,46 @@
       </div>
       <button id="native-install-trigger" class="btn primary hidden" type="button">Install Now</button>
       <button id="done-install-modal" class="btn" type="button">Got it</button>
+    </div>
+  </div>
+
+  <!-- Export Quote & Specs Modal -->
+  <div id="export-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="export-modal-title">
+    <div class="modal">
+      <div class="card-header">
+        <div>
+          <h2 id="export-modal-title" class="card-title">Export Quote &amp; Specs</h2>
+          <p id="exp-modal-sub" class="card-sub">Ready for client sharing or GST attachment</p>
+        </div>
+        <button id="close-export-modal" class="icon-btn" type="button" aria-label="Close Export Menu">✕</button>
+      </div>
+
+      <div class="export-mode-bar">
+        <span id="exp-mode-badge" class="badge green">CLIENT VIEW</span>
+        <span id="exp-mode-note" class="export-mode-note">Margins hidden • safe to share</span>
+      </div>
+
+      <div class="switch-row">
+        <div>
+          <strong>Add Page 2: 3D View Angles (Optional)</strong>
+          <span>Includes Iso Front, Front, Side &amp; Rear SMPS/RX renders</span>
+        </div>
+        <label class="toggle">
+          <input id="exp-chk-include-3d" type="checkbox" />
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+
+      <div class="export-action-list">
+        <button id="exp-print-pdf" class="btn primary" type="button">🖨️ Print / Save as PDF Quote</button>
+        <button id="exp-download-html" class="btn" type="button">⬇️ Download Quote File (.html)</button>
+        <button id="exp-copy-wa" class="btn success" type="button">📋 Copy WhatsApp Summary</button>
+        <button id="exp-download-txt" class="btn" type="button">📄 Download Spec Sheet (.txt)</button>
+        <button id="exp-download-3d" class="btn" type="button">🧊 Download 3D Wall Image (.png)</button>
+      </div>
+
+      <p class="export-tip">Tip: On PDF print dialog, choose <strong>“Save as PDF”</strong> as destination to download the 1-page (or 2-page with 3D) quote PDF.</p>
+      <button id="done-export-modal" class="btn" type="button">Close</button>
     </div>
   </div>
 

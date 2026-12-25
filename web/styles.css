@@ -166,6 +166,20 @@ html, body {
   transition: background 0.15s, border-color 0.15s;
 }
 .icon-btn:hover { background: var(--elevated); border-color: var(--cyan); }
+.icon-btn.export-cta {
+  background: var(--cyan-container);
+  border-color: color-mix(in srgb, var(--cyan) 70%, var(--outline));
+  color: var(--on-cyan-container);
+}
+.icon-btn.export-cta:hover {
+  background: var(--cyan);
+  color: var(--on-cyan);
+}
+@media (max-width: 480px) {
+  .install-label { display: none; }
+  .icon-btn { padding: 0 9px; }
+  .brand-sub { font-size: 10px; }
+}
 
 /* ── MAIN CONTENT ────────────────────────────────────────────────────────── */
 .main-content {
@@ -750,6 +764,8 @@ tr.pitch-row:hover { background: var(--elevated); }
 .modal {
   width: 100%;
   max-width: 440px;
+  max-height: 90dvh;
+  overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--outline);
   border-radius: var(--radius-lg);
@@ -758,6 +774,60 @@ tr.pitch-row:hover { background: var(--elevated); }
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.quick-export-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--cyan) 45%, var(--outline));
+  border-radius: var(--radius-md);
+  padding: 8px 10px;
+}
+.quick-export-bar .btn {
+  min-height: 40px;
+  padding: 7px 12px;
+  font-size: 12.5px;
+  flex: 1 1 auto;
+}
+.quick-export-bar .chip {
+  min-height: 40px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.export-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+  border: 1px solid var(--outline);
+}
+.export-mode-note {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.export-action-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.export-action-list .btn {
+  flex: none;
+  width: 100%;
+  justify-content: flex-start;
+  padding: 11px 14px;
+}
+.export-tip {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.4;
 }
 
 .toast {

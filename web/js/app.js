@@ -392,7 +392,7 @@ function renderCalcTab(report, quote) {
     </div>
 
     <!-- CLIENT QUOTE, EXPORT & WHITE-LABEL BRANDING -->
-    <div class="card ${state.pricing.isInternalView ? 'accent-amber' : 'accent-green'}">
+    <div id="quote-export-card" class="card ${state.pricing.isInternalView ? 'accent-amber' : 'accent-green'}">
       <div class="card-header">
         <div>
           <h2 class="card-title">Client Quote &amp; Export</h2>
@@ -462,8 +462,9 @@ function renderCalcTab(report, quote) {
       <div id="quote-live-summary">${buildQuoteSummaryHtml(report, quote)}</div>
 
       <div class="btn-row">
-        <button id="btn-print-quote" class="btn primary" type="button">🖨️ Print / 1-Page PDF</button>
-        <button id="btn-whatsapp" class="btn success" type="button">📋 Copy WhatsApp Summary</button>
+        <button id="btn-print-quote" class="btn primary" type="button">🖨️ ${state.pricing.include3dViews ? 'Export 2-Page PDF (w/ 3D)' : 'Export 1-Page PDF'}</button>
+        <button id="btn-download-quote" class="btn" type="button">⬇️ Download Quote</button>
+        <button id="btn-whatsapp" class="btn success" type="button">📋 WhatsApp</button>
       </div>
 
       <!-- White-Label Branding Settings -->
@@ -561,6 +562,15 @@ function buildCalcOutputsHtml(r) {
         <div class="metric-value">${r.cabinet.totalCabinets} pcs</div>
         <div class="metric-note">${r.cabinet.cabCols}×${r.cabinet.cabRows} • ${f0(r.totalWeightKg)} kg</div>
       </div>
+    </div>
+
+    <!-- Quick Export Strip -->
+    <div class="quick-export-bar" role="region" aria-label="Quick Export Actions">
+      <button id="btn-quick-export" class="btn primary" type="button">⬇️ Export Quote &amp; PDF</button>
+      <button id="btn-quick-toggle-3d" class="chip ${state.pricing.include3dViews ? 'active' : ''}" type="button" title="Toggle Page 2 multi-angle 3D preview inside PDF quote">
+        ${state.pricing.include3dViews ? '✓ Page 2: 3D ON' : '+ Page 2: 3D OFF'}
+      </button>
+      <button id="btn-quick-jump-quote" class="chip" type="button">Quote ↓</button>
     </div>
 
     ${r.warnings.length ? `
@@ -674,6 +684,18 @@ function buildQuoteSummaryHtml(r, q) {
 }
 
 function bindDynamicOutputEvents() {
+  document.getElementById('btn-quick-export')?.addEventListener('click', openExportModal);
+  document.getElementById('btn-quick-toggle-3d')?.addEventListener('click', () => {
+    state.pricing.include3dViews = !state.pricing.include3dViews;
+    saveState();
+    syncInclude3dUI();
+    updateCalcLiveOutputs();
+    showToast(state.pricing.include3dViews ? 'Page 2 (3D Views) enabled for PDF quote' : 'Page 2 (3D Views) turned off');
+  });
+  document.getElementById('btn-quick-jump-quote')?.addEventListener('click', () => {
+    document.getElementById('quote-export-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+
   document.querySelectorAll('[data-struct-id]').forEach((el) => {
     el.addEventListener('click', () => {
       state.input.structureOverrideId = el.dataset.structId || '';
@@ -770,7 +792,7 @@ function bindCalcEvents() {
   bindChk('chk-coastal', (v) => { state.input.isCoastal = v; }, false);
   bindChk('chk-monsoon', (v) => { state.input.isMonsoon = v; }, false);
   bindChk('chk-internal', (v) => { state.pricing.isInternalView = v; });
-  bindChk('chk-include-3d', (v) => { state.pricing.include3dViews = v; }, false);
+  bindChk('chk-include-3d', (v) => { state.pricing.include3dViews = v; syncInclude3dUI(); }, false);
   bindChk('chk-whitelabel', (v) => { state.brand.whiteLabelActive = v; });
   bindChk('chk-qr', (v) => { state.brand.showQr = v; }, false);
 
@@ -884,35 +906,9 @@ function bindCalcEvents() {
     });
   }
 
-  const printBtn = document.getElementById('btn-print-quote');
-  if (printBtn) {
-    printBtn.addEventListener('click', () => {
-      const r = calculateWall(state.input, state.spares);
-      renderPrintQuote(r, calculateQuote(r, state.pricing));
-      window.print();
-    });
-  }
-
-  const waBtn = document.getElementById('btn-whatsapp');
-  if (waBtn) {
-    waBtn.addEventListener('click', async () => {
-      const r = calculateWall(state.input, state.spares);
-      const q = calculateQuote(r, state.pricing);
-      const txt = buildWhatsAppSummary(r, state.pricing, q, state.brand, state.input.buildName);
-      try {
-        await navigator.clipboard.writeText(txt);
-        showToast('WhatsApp summary copied!');
-      } catch {
-        const ta = document.createElement('textarea');
-        ta.value = txt;
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-        showToast('WhatsApp summary copied!');
-      }
-    });
-  }
+  document.getElementById('btn-print-quote')?.addEventListener('click', exportQuotePdf);
+  document.getElementById('btn-download-quote')?.addEventListener('click', exportQuoteHtml);
+  document.getElementById('btn-whatsapp')?.addEventListener('click', copyWhatsAppQuote);
 }
 
 // ── PIXELS TAB ──────────────────────────────────────────────────────────────
@@ -1091,6 +1087,20 @@ function render3DTab(r) {
       </div>
       <div class="preset-strip">
         ${CAMERA_PRESETS.map((p) => `<button type="button" class="chip" data-3d-preset="${p.id}">${esc(p.label)}</button>`).join('')}
+      </div>
+      <div class="switch-row">
+        <div>
+          <strong>Add 3D View Angles as Page 2 in PDF Quote</strong>
+          <span>Includes Iso Front, Front, Side &amp; Rear SMPS/RX renders</span>
+        </div>
+        <label class="toggle">
+          <input id="chk-3d-include-pdf" type="checkbox" ${state.pricing.include3dViews ? 'checked' : ''} />
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+      <div class="btn-row">
+        <button id="btn-3d-export-pdf" class="btn primary" type="button">🖨️ ${state.pricing.include3dViews ? 'Export 2-Page PDF (w/ 3D)' : 'Export PDF Quote'}</button>
+        <button id="btn-3d-download-png" class="btn" type="button">⬇️ Save 3D PNG</button>
       </div>
     </div>
 
@@ -1303,6 +1313,16 @@ function render3DTab(r) {
   bind3dChk('chk-3d-exp', 'exploded');
   bind3dChk('chk-3d-spin', 'autoRotate');
   bind3dChk('chk-3d-fallback', 'forceFallback', true);
+
+  document.getElementById('chk-3d-include-pdf')?.addEventListener('change', (e) => {
+    state.pricing.include3dViews = e.target.checked;
+    saveState();
+    syncInclude3dUI();
+    renderPrintQuote(r, calculateQuote(r, state.pricing));
+    showToast(e.target.checked ? 'Page 2 (3D Views) enabled for PDF quote' : 'Page 2 (3D Views) turned off');
+  });
+  document.getElementById('btn-3d-export-pdf')?.addEventListener('click', exportQuotePdf);
+  document.getElementById('btn-3d-download-png')?.addEventListener('click', export3DSnapshotPng);
 
   document.getElementById('btn-3d-edit-calc')?.addEventListener('click', () => switchTab('calc'));
 }
@@ -1623,6 +1643,237 @@ function buildPrint3DPageHtml(r, brandName, logoSrc, gstLine) {
 function roundNum(n) { return Math.round(n * 100) / 100; }
 function roundClean(n) { return Number.isFinite(Number(n)) ? String(roundNum(Number(n))) : ''; }
 
+// ── EXPORT HELPERS (PDF / STANDALONE HTML / TXT / PNG / WHATSAPP) ──────────
+function safeFilenamePart(str) {
+  return String(str || 'LED-Quote')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48) || 'LED-Quote';
+}
+
+function triggerFileDownload(contentOrBlob, filename, mimeType = 'application/octet-stream') {
+  const blob = contentOrBlob instanceof Blob
+    ? contentOrBlob
+    : new Blob([contentOrBlob], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1200);
+}
+
+let cachedDefaultLogoDataUrl = '';
+async function resolveLogoDataUrl() {
+  if (state.brand.logoDataUrl && state.brand.logoDataUrl.startsWith('data:image/')) {
+    return state.brand.logoDataUrl;
+  }
+  if (cachedDefaultLogoDataUrl) return cachedDefaultLogoDataUrl;
+  try {
+    const res = await fetch('./icons/cms-logo.png');
+    if (!res.ok) return './icons/cms-logo.png';
+    const blob = await res.blob();
+    const dataUrl = await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(blob);
+    });
+    if (dataUrl) cachedDefaultLogoDataUrl = dataUrl;
+    return dataUrl || './icons/cms-logo.png';
+  } catch {
+    return './icons/cms-logo.png';
+  }
+}
+
+async function copyTextToClipboard(txt, successMsg) {
+  try {
+    await navigator.clipboard.writeText(txt);
+    showToast(successMsg);
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = txt;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    showToast(successMsg);
+  }
+}
+
+function copyWhatsAppQuote() {
+  const r = calculateWall(state.input, state.spares);
+  const q = calculateQuote(r, state.pricing);
+  const txt = buildWhatsAppSummary(r, state.pricing, q, state.brand, state.input.buildName);
+  copyTextToClipboard(txt, 'WhatsApp summary copied!');
+}
+
+function syncInclude3dUI() {
+  const on = Boolean(state.pricing.include3dViews);
+  const pdfLabel = on ? 'Export 2-Page PDF (w/ 3D)' : 'Export 1-Page PDF';
+
+  const calcChk = document.getElementById('chk-include-3d');
+  if (calcChk) calcChk.checked = on;
+
+  const modalChk = document.getElementById('exp-chk-include-3d');
+  if (modalChk) modalChk.checked = on;
+
+  const tab3dChk = document.getElementById('chk-3d-include-pdf');
+  if (tab3dChk) tab3dChk.checked = on;
+
+  const quickBtn = document.getElementById('btn-quick-toggle-3d');
+  if (quickBtn) {
+    quickBtn.classList.toggle('active', on);
+    quickBtn.textContent = on ? '✓ Page 2: 3D ON' : '+ Page 2: 3D OFF';
+  }
+
+  const calcPrintBtn = document.getElementById('btn-print-quote');
+  if (calcPrintBtn) calcPrintBtn.textContent = `🖨️ ${pdfLabel}`;
+
+  const modalPrintBtn = document.getElementById('exp-print-pdf');
+  if (modalPrintBtn) {
+    modalPrintBtn.textContent = on
+      ? '🖨️ Print / Save as 2-Page PDF (w/ 3D)'
+      : '🖨️ Print / Save as 1-Page PDF';
+  }
+
+  const tab3dPrintBtn = document.getElementById('btn-3d-export-pdf');
+  if (tab3dPrintBtn) {
+    tab3dPrintBtn.textContent = on ? '🖨️ Export 2-Page PDF (w/ 3D)' : '🖨️ Export PDF Quote';
+  }
+}
+
+function openExportModal() {
+  const modal = document.getElementById('export-modal');
+  if (!modal) return;
+  const r = calculateWall(state.input, state.spares);
+  const subEl = document.getElementById('exp-modal-sub');
+  if (subEl) {
+    subEl.textContent = `${state.pricing.quoteRef} • ${f2(r.exactWft)}×${f2(r.exactHft)} ft • ${r.pitchLabel}`;
+  }
+  const badge = document.getElementById('exp-mode-badge');
+  const note = document.getElementById('exp-mode-note');
+  if (badge && note) {
+    badge.textContent = state.pricing.isInternalView ? 'INTERNAL VIEW' : 'CLIENT VIEW';
+    badge.className = `badge ${state.pricing.isInternalView ? 'amber' : 'green'}`;
+    note.textContent = state.pricing.isInternalView
+      ? 'Shows cost & margin • team copy'
+      : 'Margins hidden • safe to share';
+  }
+  syncInclude3dUI();
+  modal.classList.remove('hidden');
+}
+
+function closeExportModal() {
+  document.getElementById('export-modal')?.classList.add('hidden');
+}
+
+function exportQuotePdf() {
+  closeExportModal();
+  const r = calculateWall(state.input, state.spares);
+  renderPrintQuote(r, calculateQuote(r, state.pricing));
+  setTimeout(() => window.print(), 80);
+}
+
+async function exportQuoteHtml() {
+  const r = calculateWall(state.input, state.spares);
+  const q = calculateQuote(r, state.pricing);
+  renderPrintQuote(r, q);
+  const sheet = document.getElementById('print-quote-sheet');
+  if (!sheet) return;
+  const logoDataUrl = await resolveLogoDataUrl();
+  let bodyHtml = sheet.innerHTML;
+  if (logoDataUrl.startsWith('data:image/')) {
+    bodyHtml = bodyHtml.replaceAll('src="./icons/cms-logo.png"', `src="${logoDataUrl}"`);
+  }
+  const title = `${getDisplayBrandName(state.brand)} — ${state.pricing.quoteRef}`;
+  const doc = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${esc(title)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 10mm; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 16px; background: #e2e8f0; color: #0f172a; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 11px; }
+    .toolbar { max-width: 794px; margin: 0 auto 12px; display: flex; justify-content: flex-end; gap: 8px; }
+    .toolbar button { padding: 8px 14px; border: 1px solid #0284c7; background: #0284c7; color: #fff; font-weight: 700; border-radius: 6px; cursor: pointer; }
+    .sheet { max-width: 794px; margin: 0 auto; background: #ffffff; padding: 18px; border-radius: 8px; box-shadow: 0 10px 30px rgba(15, 23, 42, 0.14); }
+    .pq-header { display: flex; justify-content: space-between; align-items: center; background: #0B111E; color: #fff; padding: 14px 18px; border-bottom: 4px solid #00A8CC; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .pq-brand { display: flex; align-items: center; gap: 12px; }
+    .pq-brand img { width: 42px; height: 42px; border-radius: 6px; object-fit: contain; background: #fff; padding: 2px; }
+    .pq-brand h1 { margin: 0; font-size: 18px; }
+    .pq-brand p { margin: 2px 0 0; font-size: 10px; color: #CBD5E1; }
+    .pq-badge { display: inline-block; padding: 4px 10px; border-radius: 999px; background: #00A8CC; color: #fff; font-size: 9px; font-weight: 700; letter-spacing: 0.05em; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .pq-badge.internal { background: #D97706; }
+    .pq-meta { display: flex; justify-content: space-between; background: #F1F5F9; border: 1px solid #CBD5E1; border-radius: 6px; padding: 9px 12px; margin: 10px 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .pq-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+    .pq-box { border: 1px solid #CBD5E1; border-radius: 6px; overflow: hidden; }
+    .pq-box h3 { margin: 0; padding: 6px 10px; background: #F1F5F9; font-size: 10px; text-transform: uppercase; border-bottom: 1px solid #CBD5E1; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .pq-rows { padding: 8px 10px; }
+    .pq-row { display: flex; justify-content: space-between; padding: 2.5px 0; border-bottom: 1px dotted #E2E8F0; font-size: 10px; }
+    .pq-row:last-child { border-bottom: none; }
+    .pq-row strong { font-family: ui-monospace, monospace; }
+    .pq-strip { display: flex; justify-content: space-between; align-items: center; gap: 10px; background: #FFFBEB; border: 1px solid #F59E0B; border-radius: 6px; padding: 8px 12px; margin-bottom: 10px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .pq-total { display: flex; justify-content: space-between; align-items: center; background: #ECFDF5; border: 1px solid #059669; color: #065F46; padding: 8px 12px; border-radius: 6px; font-size: 13px; font-weight: 800; margin-top: 6px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .pq-footer { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 14px; padding-top: 8px; border-top: 1px solid #CBD5E1; font-size: 9.5px; color: #475569; }
+    .pq-disclaimer { color: #B45309; font-weight: 700; margin: 4px 0; }
+    .pq-qr { text-align: center; padding: 6px; border: 1px solid #CBD5E1; border-radius: 6px; background: #F8FAFC; }
+    .pq-page-break { page-break-before: always; break-before: page; margin-top: 22px; padding-top: 16px; border-top: 2px dashed #CBD5E1; }
+    .pq-3d-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0; }
+    .pq-3d-card { border: 1px solid #CBD5E1; border-radius: 8px; overflow: hidden; background: #fff; break-inside: avoid; }
+    .pq-3d-card img { display: block; width: 100%; height: auto; background: #0A0E17; }
+    .pq-3d-meta { display: flex; justify-content: space-between; align-items: baseline; padding: 7px 10px; background: #F8FAFC; border-top: 1px solid #CBD5E1; }
+    .pq-3d-meta strong { font-size: 10.5px; color: #0F172A; }
+    .pq-3d-meta span { font-size: 9px; color: #0284C7; font-family: ui-monospace, monospace; font-weight: 700; }
+    .pq-3d-sub { font-size: 9px; color: #64748B; padding: 0 10px 7px; background: #F8FAFC; }
+    @media print {
+      body { padding: 0; background: #fff; }
+      .toolbar { display: none; }
+      .sheet { box-shadow: none; padding: 0; border-radius: 0; max-width: none; }
+      .pq-page-break { margin-top: 0; padding-top: 0; border-top: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar"><button type="button" onclick="window.print()">Print / Save as PDF</button></div>
+  <div class="sheet">${bodyHtml}</div>
+</body>
+</html>`;
+  const fname = `${safeFilenamePart(state.pricing.quoteRef)}_${state.pricing.isInternalView ? 'Internal' : 'Client'}_Quote.html`;
+  triggerFileDownload(doc, fname, 'text/html;charset=utf-8');
+  showToast(`Downloaded ${fname}`);
+}
+
+function exportSpecSheetTxt() {
+  const r = calculateWall(state.input, state.spares);
+  const q = calculateQuote(r, state.pricing);
+  const txt = buildWhatsAppSummary(r, state.pricing, q, state.brand, state.input.buildName);
+  const fname = `${safeFilenamePart(state.pricing.quoteRef)}_Specs.txt`;
+  triggerFileDownload(txt, fname, 'text/plain;charset=utf-8');
+  showToast(`Downloaded ${fname}`);
+}
+
+function export3DSnapshotPng() {
+  const r = calculateWall(state.input, state.spares);
+  const dataUrl = renderSnapshotDataUrl(r, state.view3d, 1280, 760);
+  if (!dataUrl || !dataUrl.startsWith('data:image/png')) {
+    showToast('Could not generate 3D snapshot on this browser.');
+    return;
+  }
+  const base64 = dataUrl.split(',')[1];
+  const bin = atob(base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const fname = `${safeFilenamePart(state.pricing.quoteRef)}_3D_${safeFilenamePart(state.view3d.subject)}.png`;
+  triggerFileDownload(new Blob([bytes], { type: 'image/png' }), fname, 'image/png');
+  showToast(`Downloaded ${fname}`);
+}
+
 // ── INIT & PWA HOOKS ────────────────────────────────────────────────────────
 function init() {
   applyTheme();
@@ -1637,6 +1888,25 @@ function init() {
     saveState();
     applyTheme();
   });
+
+  const exportModal = document.getElementById('export-modal');
+  document.getElementById('export-btn')?.addEventListener('click', openExportModal);
+  document.getElementById('close-export-modal')?.addEventListener('click', closeExportModal);
+  document.getElementById('done-export-modal')?.addEventListener('click', closeExportModal);
+  exportModal?.addEventListener('click', (e) => { if (e.target === exportModal) closeExportModal(); });
+  document.getElementById('exp-chk-include-3d')?.addEventListener('change', (e) => {
+    state.pricing.include3dViews = e.target.checked;
+    saveState();
+    syncInclude3dUI();
+    const r = calculateWall(state.input, state.spares);
+    renderPrintQuote(r, calculateQuote(r, state.pricing));
+    showToast(e.target.checked ? 'Page 2 (3D Views) enabled for PDF quote' : 'Page 2 (3D Views) turned off');
+  });
+  document.getElementById('exp-print-pdf')?.addEventListener('click', exportQuotePdf);
+  document.getElementById('exp-download-html')?.addEventListener('click', exportQuoteHtml);
+  document.getElementById('exp-copy-wa')?.addEventListener('click', () => { copyWhatsAppQuote(); closeExportModal(); });
+  document.getElementById('exp-download-txt')?.addEventListener('click', () => { exportSpecSheetTxt(); closeExportModal(); });
+  document.getElementById('exp-download-3d')?.addEventListener('click', () => { export3DSnapshotPng(); closeExportModal(); });
 
   const modal = document.getElementById('install-modal');
   const openModal = () => modal?.classList.remove('hidden');
