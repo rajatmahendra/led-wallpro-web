@@ -12,9 +12,61 @@ export const PRO_PRICING = {
 };
 
 const PROFILE_COLUMNS = 'plan_tier, subscription_status, expires_at, company_name, company_gst, logo_url';
+const PROFILE_CORE_COLUMNS = 'plan_tier, subscription_status, expires_at';
 
 let supabaseClient = null;
 let authSubscription = null;
+
+/**
+ * Non-sensitive diagnostic snapshot shown inside the Profile/Account modal
+ * and mirrored to window.__LED_ENTITLEMENT__.
+ * Never stores access tokens, refresh tokens, passwords, or API keys.
+ */
+export const authDiagnostics = {
+  sdkLoaded: false,
+  lastEvent: 'init',
+  lastCheckedAt: null,
+  userId: null,
+  maskedUserId: 'none',
+  getSessionStatus: 'pending',
+  getSessionError: null,
+  getUserStatus: 'pending',
+  getUserError: null,
+  profileStatus: 'pending',
+  profileError: null,
+  profileRowFound: false,
+  rawPlanTier: null,
+  rawSubscriptionStatus: null,
+  rawExpiresAt: null,
+  parsedExpiresIso: null,
+  expiresMs: null,
+  nowMs: null,
+  isSubscriptionActive: false,
+  isPro: false,
+  isEnterprise: false,
+};
+
+function maskUserId(id) {
+  const s = String(id || '').trim();
+  if (!s) return 'none';
+  if (s.length <= 10) return `${s.slice(0, 2)}***${s.slice(-2)}`;
+  return `${s.slice(0, 6)}...${s.slice(-4)}`;
+}
+
+function summarizeError(err) {
+  if (!err) return null;
+  const parts = [];
+  if (err.code) parts.push(`code=${String(err.code)}`);
+  if (err.status) parts.push(`http=${String(err.status)}`);
+  if (err.message) parts.push(String(err.message));
+  else parts.push(String(err));
+  if (err.hint) parts.push(`hint=${String(err.hint)}`);
+  return parts.join(' | ').slice(0, 260);
+}
+
+export function getAuthDiagnostics() {
+  return { ...authDiagnostics };
+}
 
 /**
  * Lazily initialize the Supabase client using the root project URL (no /rest/v1/).
@@ -23,24 +75,58 @@ let authSubscription = null;
 export function getSupabaseClient() {
   if (supabaseClient) return supabaseClient;
   const factory = globalThis?.supabase?.createClient;
+  authDiagnostics.sdkLoaded = typeof factory === 'function';
   if (typeof factory !== 'function') return null;
   try {
     supabaseClient = factory(SUPABASE_URL, SUPABASE_ANON_KEY);
     return supabaseClient;
   } catch (err) {
     console.warn('[LED WallPro Auth] Could not initialize Supabase client:', err);
+    authDiagnostics.getSessionError = summarizeError(err);
     return null;
   }
+}
+
+/**
+ * Parses Postgres timestamptz / ISO-8601 strings reliably across Chrome, Firefox, and Safari/WebKit.
+ * Handles space separators ('2027-12-31 00:00:00+00'), short offsets ('+00', '-05', '+0000'),
+ * fractional seconds, and standard ISO 'T'/'Z' formats.
+ */
+export function parseSupabaseTimestamp(raw) {
+  if (raw == null || raw === '') return NaN;
+  if (raw instanceof Date) return raw.getTime();
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : NaN;
+
+  let s = String(raw).trim();
+  if (!s) return NaN;
+
+  // Replace space between date and time with 'T' (Safari rejects space separator)
+  s = s.replace(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})/, '$1T$2');
+  // Trim microseconds (>3 fractional digits) to milliseconds for Safari compatibility
+  s = s.replace(/(\.\d{3})\d+/, '$1');
+  // Normalize +00 / -05 -> +00:00 / -05:00
+  s = s.replace(/([+-]\d{2})$/, '$1:00');
+  // Normalize +0000 / +0530 -> +00:00 / +05:30
+  s = s.replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
+  // If no timezone indicator is present, treat Postgres timestamp as UTC
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(s)) {
+    s += 'Z';
+  }
+
+  const ms = new Date(s).getTime();
+  return Number.isFinite(ms) ? ms : NaN;
 }
 
 /**
  * Strictly computes active subscription status from `public.profiles`.
  */
 export function isSubscriptionActive(profile) {
+  const expiryMs = parseSupabaseTimestamp(profile?.expires_at);
   return (
-    profile?.subscription_status === 'active' &&
+    String(profile?.subscription_status || '').trim().toLowerCase() === 'active' &&
     Boolean(profile?.expires_at) &&
-    new Date(profile.expires_at).getTime() > Date.now()
+    Number.isFinite(expiryMs) &&
+    expiryMs > Date.now()
   );
 }
 
@@ -48,7 +134,7 @@ export function isSubscriptionActive(profile) {
  * Strictly computes Pro entitlement (`pro` or `enterprise` tier with active unexpired subscription).
  */
 export function isPro(profile) {
-  const tier = String(profile?.plan_tier || '').toLowerCase();
+  const tier = String(profile?.plan_tier || '').trim().toLowerCase();
   return isSubscriptionActive(profile) && ['pro', 'enterprise'].includes(tier);
 }
 
@@ -56,7 +142,7 @@ export function isPro(profile) {
  * Strictly computes Enterprise entitlement (`enterprise` tier with active unexpired subscription).
  */
 export function isEnterprise(profile) {
-  const tier = String(profile?.plan_tier || '').toLowerCase();
+  const tier = String(profile?.plan_tier || '').trim().toLowerCase();
   return isSubscriptionActive(profile) && tier === 'enterprise';
 }
 
@@ -68,17 +154,43 @@ export function isProActive(profile) {
 }
 
 /**
+ * Legacy alias kept for consistency — matches isPro(profile).
+ */
+export function isPaid(profile) {
+  return isPro(profile);
+}
+
+/**
  * Returns full derived entitlement flags for a profile row.
  */
 export function getEntitlements(profile) {
   const active = isSubscriptionActive(profile);
-  const tier = active ? String(profile?.plan_tier || 'free').toLowerCase() : 'free';
+  const rawTier = String(profile?.plan_tier || 'free').trim().toLowerCase();
+  const tier = active ? rawTier : 'free';
+  const pro = active && ['pro', 'enterprise'].includes(tier);
   return {
     isSubscriptionActive: active,
-    isPro: active && ['pro', 'enterprise'].includes(tier),
+    isPro: pro,
+    isPaid: pro,
     isEnterprise: active && tier === 'enterprise',
     planTier: tier,
   };
+}
+
+function recordEntitlementDiagnostics(profile) {
+  const nowMs = Date.now();
+  const expiryMs = parseSupabaseTimestamp(profile?.expires_at);
+  const ent = getEntitlements(profile);
+  authDiagnostics.rawPlanTier = profile?.plan_tier ?? null;
+  authDiagnostics.rawSubscriptionStatus = profile?.subscription_status ?? null;
+  authDiagnostics.rawExpiresAt = profile?.expires_at ?? null;
+  authDiagnostics.expiresMs = Number.isFinite(expiryMs) ? expiryMs : null;
+  authDiagnostics.parsedExpiresIso = Number.isFinite(expiryMs) ? new Date(expiryMs).toISOString() : (profile?.expires_at ? 'INVALID_DATE' : null);
+  authDiagnostics.nowMs = nowMs;
+  authDiagnostics.isSubscriptionActive = ent.isSubscriptionActive;
+  authDiagnostics.isPro = ent.isPro;
+  authDiagnostics.isEnterprise = ent.isEnterprise;
+  authDiagnostics.lastCheckedAt = new Date(nowMs).toISOString();
 }
 
 /**
@@ -99,13 +211,12 @@ export function sanitizeLogoUrl(raw) {
 }
 
 /**
- * Formats an ISO expires_at timestamp for display in Indian locale.
+ * Formats an ISO or Postgres timestamptz expires_at value for display in Indian locale.
  */
 export function formatExpiryDate(expiresAt) {
-  if (!expiresAt) return 'Not active';
-  const dt = new Date(expiresAt);
-  if (Number.isNaN(dt.getTime())) return 'Not active';
-  return dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+  const ms = parseSupabaseTimestamp(expiresAt);
+  if (!Number.isFinite(ms)) return 'Not active';
+  return new Date(ms).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
 /**
@@ -113,10 +224,12 @@ export function formatExpiryDate(expiresAt) {
  */
 function normalizeProfile(row) {
   if (!row || typeof row !== 'object') return null;
+  const expiryMs = parseSupabaseTimestamp(row.expires_at);
   return {
     plan_tier: typeof row.plan_tier === 'string' && row.plan_tier.trim() ? row.plan_tier.trim().toLowerCase() : 'free',
     subscription_status: typeof row.subscription_status === 'string' ? row.subscription_status.trim().toLowerCase() : 'inactive',
-    expires_at: row.expires_at || null,
+    expires_at: Number.isFinite(expiryMs) ? new Date(expiryMs).toISOString() : (row.expires_at || null),
+    raw_expires_at: row.expires_at || null,
     company_name: typeof row.company_name === 'string' ? row.company_name.trim() : '',
     company_gst: typeof row.company_gst === 'string' ? row.company_gst.trim() : '',
     logo_url: sanitizeLogoUrl(row.logo_url || ''),
@@ -124,26 +237,103 @@ function normalizeProfile(row) {
 }
 
 /**
- * Fetches the signed-in user's row from `public.profiles`.
- * Falls back cleanly to null (Free/inactive) on missing row, network error, or RLS rejection.
+ * Calls `auth.getUser()` to verify the active JWT and record any auth errors in diagnostics.
+ */
+export async function checkCurrentAuthUser() {
+  const client = getSupabaseClient();
+  if (!client) {
+    authDiagnostics.getUserStatus = 'sdk_missing';
+    authDiagnostics.getUserError = 'Supabase CDN client not loaded (offline?)';
+    return { user: null, error: new Error(authDiagnostics.getUserError) };
+  }
+  try {
+    const { data, error } = await client.auth.getUser();
+    if (error) {
+      authDiagnostics.getUserStatus = 'error';
+      authDiagnostics.getUserError = summarizeError(error);
+      console.warn('[LED WallPro Auth] getUser error:', authDiagnostics.getUserError);
+      return { user: null, error };
+    }
+    const user = data?.user || null;
+    authDiagnostics.getUserStatus = user ? 'ok' : 'no_user';
+    authDiagnostics.getUserError = null;
+    if (user?.id) {
+      authDiagnostics.userId = user.id;
+      authDiagnostics.maskedUserId = maskUserId(user.id);
+    }
+    return { user, error: null };
+  } catch (err) {
+    authDiagnostics.getUserStatus = 'exception';
+    authDiagnostics.getUserError = summarizeError(err);
+    console.warn('[LED WallPro Auth] getUser exception:', authDiagnostics.getUserError);
+    return { user: null, error: err };
+  }
+}
+
+/**
+ * Fetches the signed-in user's row from `public.profiles` strictly via `.eq('id', userId).maybeSingle()`.
+ * If optional white-label columns are missing on an older schema (42703 / PGRST204), automatically
+ * retries with core entitlement columns so Pro unlocking still works.
  */
 export async function fetchUserProfile(userId) {
   const client = getSupabaseClient();
-  if (!client || !userId) return { profile: null, error: null };
+  authDiagnostics.userId = userId || null;
+  authDiagnostics.maskedUserId = maskUserId(userId);
+  if (!client || !userId) {
+    authDiagnostics.profileStatus = !client ? 'sdk_missing' : 'no_user';
+    authDiagnostics.profileError = !client ? 'Supabase CDN client not loaded (offline?)' : null;
+    authDiagnostics.profileRowFound = false;
+    recordEntitlementDiagnostics(null);
+    return { profile: null, error: null };
+  }
   try {
-    const { data, error } = await client
+    let { data, error } = await client
       .from('profiles')
       .select(PROFILE_COLUMNS)
       .eq('id', userId)
       .maybeSingle();
 
+    let columnFallbackNote = null;
+    if (error && (error.code === '42703' || error.code === 'PGRST204' || /column .* does not exist/i.test(String(error.message || '')))) {
+      columnFallbackNote = `Optional branding column missing (${summarizeError(error)}) — retried core columns.`;
+      const retry = await client
+        .from('profiles')
+        .select(PROFILE_CORE_COLUMNS)
+        .eq('id', userId)
+        .maybeSingle();
+      data = retry.data;
+      error = retry.error;
+    }
+
     if (error) {
-      console.warn('[LED WallPro Auth] Profile fetch fallback to Free:', error.message || error);
+      authDiagnostics.profileStatus = 'error';
+      authDiagnostics.profileError = summarizeError(error);
+      authDiagnostics.profileRowFound = false;
+      recordEntitlementDiagnostics(null);
+      console.warn('[LED WallPro Auth] Profile fetch fallback to Free:', authDiagnostics.profileError);
       return { profile: null, error };
     }
-    return { profile: normalizeProfile(data), error: null };
+
+    if (!data) {
+      authDiagnostics.profileStatus = 'row_missing_or_rls';
+      authDiagnostics.profileError = 'Query succeeded but returned 0 rows (check profiles.id === auth.uid() & SELECT RLS policy).';
+      authDiagnostics.profileRowFound = false;
+      recordEntitlementDiagnostics(null);
+      return { profile: null, error: null };
+    }
+
+    const normalized = normalizeProfile(data);
+    authDiagnostics.profileStatus = columnFallbackNote ? 'ok_core_only' : 'ok';
+    authDiagnostics.profileError = columnFallbackNote;
+    authDiagnostics.profileRowFound = true;
+    recordEntitlementDiagnostics(data);
+    return { profile: normalized, error: null };
   } catch (err) {
-    console.warn('[LED WallPro Auth] Profile request failed, falling back to Free:', err);
+    authDiagnostics.profileStatus = 'exception';
+    authDiagnostics.profileError = summarizeError(err);
+    authDiagnostics.profileRowFound = false;
+    recordEntitlementDiagnostics(null);
+    console.warn('[LED WallPro Auth] Profile request failed, falling back to Free:', authDiagnostics.profileError);
     return { profile: null, error: err };
   }
 }
@@ -305,13 +495,67 @@ export async function signOutUser() {
 }
 
 /**
- * Subscribes to Supabase auth session changes and restores any persisted session.
- * Never performs DB queries inside the callback directly (avoids v2 auth lock deadlocks).
+ * Performs a full live session + JWT + profile check and updates masked diagnostics.
  */
-export function initAuthListener(onSessionChange) {
+export async function refreshAuthSession() {
   const client = getSupabaseClient();
   if (!client) {
-    onSessionChange(null);
+    authDiagnostics.getSessionStatus = 'sdk_missing';
+    authDiagnostics.getSessionError = 'Supabase CDN client not loaded (offline?)';
+    authDiagnostics.getUserStatus = 'sdk_missing';
+    authDiagnostics.getUserError = 'Supabase CDN client not loaded (offline?)';
+    authDiagnostics.profileStatus = 'sdk_missing';
+    authDiagnostics.profileError = 'Supabase CDN client not loaded (offline?)';
+    recordEntitlementDiagnostics(null);
+    return { session: null, user: null, profile: null, error: new Error(authDiagnostics.getSessionError) };
+  }
+
+  let session = null;
+  try {
+    const { data: sessionData, error: sessionErr } = await client.auth.getSession();
+    if (sessionErr) {
+      authDiagnostics.getSessionStatus = 'error';
+      authDiagnostics.getSessionError = summarizeError(sessionErr);
+      console.warn('[LED WallPro Auth] getSession error:', authDiagnostics.getSessionError);
+    } else {
+      session = sessionData?.session || null;
+      authDiagnostics.getSessionStatus = session ? 'ok' : 'no_session';
+      authDiagnostics.getSessionError = null;
+    }
+  } catch (err) {
+    authDiagnostics.getSessionStatus = 'exception';
+    authDiagnostics.getSessionError = summarizeError(err);
+    console.warn('[LED WallPro Auth] getSession exception:', authDiagnostics.getSessionError);
+  }
+
+  const { user: verifiedUser } = await checkCurrentAuthUser();
+  const activeUser = verifiedUser || session?.user || null;
+  if (!activeUser?.id) {
+    authDiagnostics.maskedUserId = 'none';
+    authDiagnostics.profileStatus = 'no_user';
+    authDiagnostics.profileError = null;
+    authDiagnostics.profileRowFound = false;
+    recordEntitlementDiagnostics(null);
+    return { session: null, user: null, profile: null, error: null };
+  }
+
+  const { profile, error } = await fetchUserProfile(activeUser.id);
+  return { session, user: activeUser, profile, error };
+}
+
+/**
+ * Subscribes to Supabase auth session changes and restores any persisted session.
+ * Awaits getSession() once cleanly and skips duplicate INITIAL_SESSION callbacks
+ * so a transient null initial event never overrides a restored session.
+ * Never performs DB queries inside the onAuthStateChange callback directly.
+ */
+export async function initAuthListener(onSessionChange) {
+  const client = getSupabaseClient();
+  if (!client) {
+    authDiagnostics.getSessionStatus = 'sdk_missing';
+    authDiagnostics.getSessionError = 'Supabase CDN client not loaded (offline?)';
+    authDiagnostics.lastEvent = 'sdk_missing';
+    await onSessionChange(null, 'sdk_missing');
     return;
   }
 
@@ -320,21 +564,44 @@ export function initAuthListener(onSessionChange) {
     authSubscription = null;
   }
 
-  const { data } = client.auth.onAuthStateChange((_event, session) => {
+  let initialHandled = false;
+  let initialUserId = null;
+
+  const { data } = client.auth.onAuthStateChange((event, session) => {
+    // Avoid racing INITIAL_SESSION against our explicit awaited getSession() call below
+    if (event === 'INITIAL_SESSION' && initialHandled) {
+      const nextId = session?.user?.id || null;
+      if (nextId === initialUserId) return;
+    }
+    authDiagnostics.lastEvent = String(event || 'state_change');
     setTimeout(() => {
-      onSessionChange(session || null);
+      onSessionChange(session || null, event || 'state_change');
     }, 0);
   });
   authSubscription = data?.subscription || null;
 
-  client.auth.getSession()
-    .then(({ data: sessionData }) => {
-      onSessionChange(sessionData?.session || null);
-    })
-    .catch((err) => {
-      console.warn('[LED WallPro Auth] getSession fallback:', err);
-      onSessionChange(null);
-    });
+  try {
+    const { data: sessionData, error: sessionErr } = await client.auth.getSession();
+    if (sessionErr) {
+      authDiagnostics.getSessionStatus = 'error';
+      authDiagnostics.getSessionError = summarizeError(sessionErr);
+      console.warn('[LED WallPro Auth] getSession error:', authDiagnostics.getSessionError);
+    } else {
+      authDiagnostics.getSessionStatus = sessionData?.session ? 'ok' : 'no_session';
+      authDiagnostics.getSessionError = null;
+    }
+    initialHandled = true;
+    initialUserId = sessionData?.session?.user?.id || null;
+    authDiagnostics.lastEvent = 'getSession';
+    await onSessionChange(sessionData?.session || null, 'getSession');
+  } catch (err) {
+    initialHandled = true;
+    authDiagnostics.getSessionStatus = 'exception';
+    authDiagnostics.getSessionError = summarizeError(err);
+    authDiagnostics.lastEvent = 'getSession_exception';
+    console.warn('[LED WallPro Auth] getSession fallback:', authDiagnostics.getSessionError);
+    await onSessionChange(null, 'getSession_exception');
+  }
 }
 
 /**

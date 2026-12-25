@@ -27,14 +27,17 @@ import {
 } from './engine.js';
 import { mount3DViewport, renderSnapshotDataUrl } from './viewer3d.js';
 import {
+  checkCurrentAuthUser,
   deleteSavedProject,
   fetchUserProfile,
   formatExpiryDate,
+  getAuthDiagnostics,
   getEntitlements,
   initAuthListener,
   installDefaultRazorpayHook,
   listSavedProjects,
   PRO_PRICING,
+  refreshAuthSession,
   sanitizeLogoUrl,
   saveProjectToCloud,
   signInWithEmail,
@@ -237,8 +240,38 @@ function applyHeaderBranding() {
   }
 }
 
+function syncEntitlementDebugObject() {
+  if (typeof window === 'undefined') return;
+  const ent = getEnt();
+  const d = getAuthDiagnostics();
+  window.__LED_ENTITLEMENT__ = {
+    userId: authState.user?.id || d.userId || null,
+    profile: authState.profile
+      ? {
+          plan_tier: authState.profile.plan_tier,
+          subscription_status: authState.profile.subscription_status,
+          expires_at: authState.profile.expires_at,
+          raw_expires_at: authState.profile.raw_expires_at ?? authState.profile.expires_at,
+        }
+      : null,
+    isSubscriptionActive: ent.isSubscriptionActive,
+    isPro: ent.isPro,
+    isPaid: ent.isPro,
+    isEnterprise: ent.isEnterprise,
+    planTier: ent.planTier,
+    profileStatus: d.profileStatus,
+    getSessionStatus: d.getSessionStatus,
+    getUserStatus: d.getUserStatus,
+    error: d.profileError || d.getUserError || d.getSessionError || null,
+    lastEvent: d.lastEvent,
+    lastCheckedAt: d.lastCheckedAt,
+    swCache: 'led-wallpro-v10',
+  };
+}
+
 function syncEntitlementUI() {
   const ent = getEnt();
+  syncEntitlementDebugObject();
   const authBtn = document.getElementById('auth-header-btn');
   const authLabel = document.getElementById('auth-header-label');
   const tierBadge = document.getElementById('auth-tier-badge');
@@ -2420,11 +2453,43 @@ function renderSavedProjectsList() {
   });
 }
 
-async function openProfileModal() {
-  if (!authState.user) {
-    openAuthModal('signin');
-    return;
-  }
+let sessionReqSeq = 0;
+
+function renderAuthDiagnostics() {
+  syncEntitlementDebugObject();
+  const box = document.getElementById('auth-debug-readout');
+  if (!box) return;
+  const d = getAuthDiagnostics();
+  const ent = getEnt();
+  const statusClass = (st) => (st === 'ok' || st === 'ok_core_only' ? 'ok' : (st === 'error' || st === 'exception' || st === 'row_missing_or_rls' || st === 'sdk_missing' ? 'err' : ''));
+  const errors = [
+    d.getSessionError ? `getSession: ${d.getSessionError}` : null,
+    d.getUserError ? `getUser: ${d.getUserError}` : null,
+    d.profileError ? `profiles: ${d.profileError}` : null,
+  ].filter(Boolean);
+
+  const timeStr = d.lastCheckedAt
+    ? new Date(d.lastCheckedAt).toLocaleTimeString('en-IN', { hour12: true })
+    : 'not yet';
+  const uidDisplay = authState.user?.id || d.userId || 'none';
+
+  box.innerHTML = `
+    <div class="debug-line"><span>user.id</span><strong>${esc(uidDisplay)}</strong></div>
+    <div class="debug-line ${statusClass(d.getSessionStatus)}"><span>auth.getSession()</span><strong>${esc(d.getSessionStatus)}</strong></div>
+    <div class="debug-line ${statusClass(d.getUserStatus)}"><span>auth.getUser()</span><strong>${esc(d.getUserStatus)}</strong></div>
+    <div class="debug-line ${statusClass(d.profileStatus)}"><span>profiles select</span><strong>${esc(d.profileStatus)}${d.profileRowFound ? ' (row found)' : ''}</strong></div>
+    <div class="debug-line"><span>profile.plan_tier</span><strong>${esc(d.rawPlanTier ?? 'null')}</strong></div>
+    <div class="debug-line"><span>profile.subscription_status</span><strong>${esc(d.rawSubscriptionStatus ?? 'null')}</strong></div>
+    <div class="debug-line"><span>profile.expires_at (raw)</span><strong>${esc(d.rawExpiresAt ?? 'null')}</strong></div>
+    <div class="debug-line"><span>expires_at (UTC)</span><strong>${esc(d.parsedExpiresIso ?? 'null')}</strong></div>
+    <div class="debug-line ${ent.isPro ? 'ok' : ''}"><span>Entitlements</span><strong>sub=${ent.isSubscriptionActive} pro=${ent.isPro} paid=${ent.isPaid} ent=${ent.isEnterprise}</strong></div>
+    <div class="debug-line"><span>Last check (${esc(d.lastEvent)})</span><strong>${esc(timeStr)}</strong></div>
+    ${errors.length ? `<div class="debug-err-box">${errors.map((m) => `<div>${esc(m)}</div>`).join('')}</div>` : ''}
+  `;
+}
+
+function renderProfileModalContents() {
+  if (!authState.user) return;
   const ent = getEnt();
   const emailSub = document.getElementById('profile-email-sub');
   const planCard = document.getElementById('profile-plan-card');
@@ -2443,14 +2508,18 @@ async function openProfileModal() {
   const expiryText = formatExpiryDate(authState.profile?.expires_at);
 
   if (planCard) {
+    const diag = getAuthDiagnostics();
+    const diagErr = diag.profileError || diag.getUserError || diag.getSessionError || '';
     planCard.className = `plan-status-box ${ent.isEnterprise ? 'enterprise' : ent.isPro ? 'pro' : ''}`;
     planCard.innerHTML = `
-      <div>
+      <div style="min-width:0;flex:1;">
         <div style="display:flex;align-items:center;gap:8px;">
           <strong>${esc(tierLabel)} Plan</strong>
           <span class="badge ${ent.isEnterprise ? 'amber' : ent.isPro ? 'green' : ''}">${esc(statusText.toUpperCase())}</span>
         </div>
         <div class="card-sub" style="margin-top:3px;">Expires: <span class="mono">${esc(expiryText)}</span></div>
+        <div class="mono" style="font-size:10px;color:var(--text-muted);margin-top:4px;word-break:break-all;">id=${esc(authState.user.id)} • tier=${esc(authState.profile?.plan_tier ?? 'null')} • status=${esc(authState.profile?.subscription_status ?? 'null')}</div>
+        ${diagErr ? `<div style="font-size:10px;color:var(--red);margin-top:2px;word-break:break-word;">err: ${esc(diagErr)}</div>` : ''}
       </div>
       <span class="badge ${ent.isPro ? 'green' : 'amber'}">${ent.isPro ? 'UNLOCKED' : 'FREE'}</span>
     `;
@@ -2469,13 +2538,35 @@ async function openProfileModal() {
   if (logoInp) { logoInp.value = authState.profile?.logo_url || ''; logoInp.disabled = disableInputs; }
   if (saveBrandBtn) saveBrandBtn.disabled = disableInputs;
   updateLogoPreviewUI(authState.profile?.logo_url || '');
-  setFeedback('brand-save-feedback', '');
 
   renderSavedProjectsList();
+  renderAuthDiagnostics();
+}
+
+async function openProfileModal() {
+  if (!authState.user) {
+    openAuthModal('signin');
+    return;
+  }
+  setFeedback('brand-save-feedback', '');
+  renderProfileModalContents();
   document.getElementById('profile-modal')?.classList.remove('hidden');
 
-  if (ent.isPro) {
+  // Re-verify session + user + profile silently when opening modal so stale state self-heals
+  const seq = ++sessionReqSeq;
+  const { user, profile } = await refreshAuthSession();
+  if (seq !== sessionReqSeq) return;
+  if (user) {
+    authState.user = user;
+    authState.profile = profile;
+    syncEntitlementUI();
+    renderActiveTab();
+  }
+  renderProfileModalContents();
+
+  if (getEnt().isPro && authState.user) {
     const { projects } = await listSavedProjects(authState.user.id);
+    if (seq !== sessionReqSeq) return;
     authState.savedProjects = projects;
     renderSavedProjectsList();
   }
@@ -2513,12 +2604,15 @@ async function handleSaveCurrentProject() {
 }
 
 async function handleSessionChange(session) {
-  authState.user = session?.user || null;
-  if (!authState.user) {
+  const seq = ++sessionReqSeq;
+  const sessionUser = session?.user || null;
+  authState.user = sessionUser;
+  if (!sessionUser?.id) {
     authState.profile = null;
     authState.savedProjects = [];
     authState.activeTeamPreset = '';
     syncEntitlementUI();
+    renderAuthDiagnostics();
     if (state.activeTab === 'view3d') {
       switchTab('calc');
       return;
@@ -2527,11 +2621,24 @@ async function handleSessionChange(session) {
     return;
   }
 
-  const { profile } = await fetchUserProfile(authState.user.id);
+  // Strictly fetch profiles using session.user.id via .eq('id', session.user.id).maybeSingle()
+  // and await completion BEFORE rendering any gated locks/badges.
+  const [{ profile }] = await Promise.all([
+    fetchUserProfile(sessionUser.id),
+    checkCurrentAuthUser(),
+  ]);
+  if (seq !== sessionReqSeq) return;
   authState.profile = profile;
-  syncEntitlementUI();
 
-  if (!getEnt().isPro && state.activeTab === 'view3d') {
+  const ent = getEnt();
+  syncEntitlementUI();
+  if (!document.getElementById('profile-modal')?.classList.contains('hidden')) {
+    renderProfileModalContents();
+  } else {
+    renderAuthDiagnostics();
+  }
+
+  if (!ent.isPro && state.activeTab === 'view3d') {
     switchTab('calc');
     return;
   }
@@ -2599,6 +2706,9 @@ function init() {
       }
       closeAuthModal();
       showToast(authState.authMode === 'signup' ? 'Welcome to LED WallPro!' : 'Signed in successfully!');
+      if (data?.session) {
+        await handleSessionChange(data.session);
+      }
     } finally {
       if (submitBtn) submitBtn.disabled = false;
     }
@@ -2657,6 +2767,26 @@ function init() {
     }
   });
   document.getElementById('btn-modal-save-project')?.addEventListener('click', handleSaveCurrentProject);
+  document.getElementById('btn-refresh-plan')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btn-refresh-plan');
+    if (btn) btn.disabled = true;
+    try {
+      const seq = ++sessionReqSeq;
+      const { user, profile } = await refreshAuthSession();
+      if (seq !== sessionReqSeq) return;
+      if (user) {
+        authState.user = user;
+        authState.profile = profile;
+      }
+      syncEntitlementUI();
+      renderActiveTab();
+      renderProfileModalContents();
+      const ent = getEnt();
+      showToast(ent.isPro ? `${ent.isEnterprise ? 'Enterprise' : 'Pro'} plan active!` : 'Plan status refreshed');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
   document.getElementById('btn-profile-upgrade')?.addEventListener('click', () => {
     closeProfileModal();
     openUpgradeModal('Pro Plan Features');
@@ -2718,7 +2848,9 @@ function init() {
 
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+      navigator.serviceWorker.register('./sw.js')
+        .then((reg) => reg.update().catch(() => {}))
+        .catch(() => {});
     });
   }
 

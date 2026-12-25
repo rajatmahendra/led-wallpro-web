@@ -1258,6 +1258,42 @@ tr.pitch-row:hover { background: var(--elevated); }
   font-weight: 700;
 }
 
+.debug-readout {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--outline);
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+.debug-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.debug-line strong {
+  color: var(--text);
+  font-weight: 600;
+  text-align: right;
+}
+.debug-line.err strong { color: var(--red); }
+.debug-line.ok strong { color: var(--green); }
+.debug-err-box {
+  margin-top: 3px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--red) 55%, transparent);
+  background: color-mix(in srgb, var(--red-container) 45%, transparent);
+  color: var(--on-red-container);
+  font-size: 10px;
+}
+
 /* ── PRINT / 1-PAGE A4 PDF QUOTATION LAYOUT ──────────────────────────────── */
 #print-quote-sheet { display: none; }
 
