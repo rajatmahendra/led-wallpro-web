@@ -12,6 +12,7 @@ export const PRO_PRICING = {
 };
 
 const PROFILE_COLUMNS = 'plan_tier, subscription_status, expires_at, company_name, company_gst, logo_url';
+const PROFILE_ADMIN_COLUMNS = `${PROFILE_COLUMNS}, role`;
 const PROFILE_CORE_COLUMNS = 'plan_tier, subscription_status, expires_at';
 
 let supabaseClient = null;
@@ -233,6 +234,8 @@ function normalizeProfile(row) {
     company_name: typeof row.company_name === 'string' ? row.company_name.trim() : '',
     company_gst: typeof row.company_gst === 'string' ? row.company_gst.trim() : '',
     logo_url: sanitizeLogoUrl(row.logo_url || ''),
+    role: typeof row.role === 'string' ? row.role.trim().toLowerCase() : '',
+    is_admin: row.is_admin === true,
   };
 }
 
@@ -289,11 +292,20 @@ export async function fetchUserProfile(userId) {
   try {
     let { data, error } = await client
       .from('profiles')
-      .select(PROFILE_COLUMNS)
+      .select(PROFILE_ADMIN_COLUMNS)
       .eq('id', userId)
       .maybeSingle();
 
     let columnFallbackNote = null;
+    if (error && (error.code === '42703' || error.code === 'PGRST204' || /column .* does not exist/i.test(String(error.message || '')))) {
+      const retryBrand = await client
+        .from('profiles')
+        .select(PROFILE_COLUMNS)
+        .eq('id', userId)
+        .maybeSingle();
+      data = retryBrand.data;
+      error = retryBrand.error;
+    }
     if (error && (error.code === '42703' || error.code === 'PGRST204' || /column .* does not exist/i.test(String(error.message || '')))) {
       columnFallbackNote = `Optional branding column missing (${summarizeError(error)}) — retried core columns.`;
       const retry = await client

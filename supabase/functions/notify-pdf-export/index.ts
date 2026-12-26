@@ -1,0 +1,241 @@
+// Supabase Edge Function: notify-pdf-export
+// Verifies the caller's JWT, confirms ownership of the client_pdf_exports row & storage path,
+// attaches/links the PDF from private Storage bucket `client-spec-pdfs` using the service role,
+// sends an email notification to info@connectmediasolutions.in via Resend, and updates
+// `public.client_pdf_exports.emailed_status`.
+//
+// Required Edge Function secrets (set in Supabase Dashboard -> Edge Functions -> Secrets):
+//   - SUPABASE_URL (auto-injected by Supabase)
+//   - SUPABASE_ANON_KEY (auto-injected by Supabase)
+//   - SUPABASE_SERVICE_ROLE_KEY (auto-injected by Supabase)
+//   - RESEND_API_KEY (your Resend API key)
+// Optional secrets:
+//   - RESEND_FROM_EMAIL (e.g. "LED WallPro <noreply@connectmediasolutions.in>")
+//   - CMS_NOTIFY_EMAIL (defaults to "info@connectmediasolutions.in")
+
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+};
+
+const ARCHIVE_BUCKET = 'client-spec-pdfs';
+const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024; // 8 MB safe email attachment limit
+
+function jsonResponse(body: Record<string, unknown>, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+  });
+}
+
+function escapeHtml(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === 'OPTIONS') {
+    return new Response('ok', { headers: CORS_HEADERS });
+  }
+  if (req.method !== 'POST') {
+    return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
+  }
+
+  const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
+  const anonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
+  const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+  const resendApiKey = Deno.env.get('RESEND_API_KEY') ?? '';
+  const notifyTo = Deno.env.get('CMS_NOTIFY_EMAIL') || 'info@connectmediasolutions.in';
+  const fromEmail = Deno.env.get('RESEND_FROM_EMAIL') || 'LED WallPro <onboarding@resend.dev>';
+
+  if (!supabaseUrl || !anonKey || !serviceRoleKey) {
+    return jsonResponse({ ok: false, error: 'Server configuration incomplete' }, 500);
+  }
+
+  const authHeader = req.headers.get('Authorization') ?? '';
+  if (!authHeader.startsWith('Bearer ')) {
+    return jsonResponse({ ok: false, error: 'Missing Authorization bearer token' }, 401);
+  }
+
+  // 1. Verify caller JWT using user-scoped client
+  const userClient = createClient(supabaseUrl, anonKey, {
+    global: { headers: { Authorization: authHeader } },
+  });
+  const { data: userData, error: userErr } = await userClient.auth.getUser();
+  if (userErr || !userData?.user) {
+    return jsonResponse({ ok: false, error: 'Invalid or expired JWT' }, 401);
+  }
+  const caller = userData.user;
+
+  let body: {
+    exportId?: string;
+    storagePath?: string;
+    projectName?: string;
+    clientName?: string;
+    totals?: {
+      totalCabinets?: number;
+      totalPixels?: number;
+      estimatedSubtotal?: number;
+    };
+  };
+  try {
+    body = await req.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Invalid JSON payload' }, 400);
+  }
+
+  const exportId = String(body.exportId || '').trim();
+  const storagePath = String(body.storagePath || '').trim();
+  const projectName = String(body.projectName || 'LED Wall Spec').trim().slice(0, 140);
+  const clientName = String(body.clientName || 'Walk-in Client').trim().slice(0, 140);
+  const totalCabinets = Math.max(0, Math.round(Number(body.totals?.totalCabinets) || 0));
+  const totalPixels = Math.max(0, Math.round(Number(body.totals?.totalPixels) || 0));
+  const estimatedSubtotal = Math.max(0, Number(body.totals?.estimatedSubtotal) || 0);
+
+  if (!exportId || !storagePath) {
+    return jsonResponse({ ok: false, error: 'exportId and storagePath are required' }, 400);
+  }
+  // Prevent path traversal and enforce caller owns this storage prefix
+  if (
+    storagePath.includes('..') ||
+    storagePath.startsWith('/') ||
+    !storagePath.startsWith(`${caller.id}/`) ||
+    !storagePath.endsWith('.pdf')
+  ) {
+    return jsonResponse({ ok: false, error: 'Forbidden storagePath' }, 403);
+  }
+
+  // 2. Service-role client — only used after caller JWT & path prefix verification
+  const adminClient = createClient(supabaseUrl, serviceRoleKey);
+
+  // Confirm DB record exists, belongs to caller, and matches storagePath
+  const { data: exportRow, error: rowErr } = await adminClient
+    .from('client_pdf_exports')
+    .select('id, user_id, storage_path, project_name, client_name')
+    .eq('id', exportId)
+    .maybeSingle();
+
+  if (rowErr || !exportRow) {
+    return jsonResponse({ ok: false, error: 'Export record not found' }, 404);
+  }
+  if (exportRow.user_id !== caller.id || exportRow.storage_path !== storagePath) {
+    return jsonResponse({ ok: false, error: 'Export ownership mismatch' }, 403);
+  }
+
+  if (!resendApiKey) {
+    await adminClient
+      .from('client_pdf_exports')
+      .update({ emailed_status: 'queued' })
+      .eq('id', exportId);
+    return jsonResponse({ ok: false, emailedStatus: 'queued', error: 'RESEND_API_KEY not configured' }, 503);
+  }
+
+  // 3. Create 24-hour signed link & optionally attach PDF if within 8 MB
+  const { data: signedData } = await adminClient.storage
+    .from(ARCHIVE_BUCKET)
+    .createSignedUrl(storagePath, 60 * 60 * 24);
+  const signedLink = signedData?.signedUrl || '';
+
+  const attachments: Array<{ filename: string; content: string }> = [];
+  try {
+    const { data: fileBlob, error: dlErr } = await adminClient.storage
+      .from(ARCHIVE_BUCKET)
+      .download(storagePath);
+    if (!dlErr && fileBlob && fileBlob.size > 0 && fileBlob.size <= MAX_ATTACHMENT_BYTES) {
+      const buf = new Uint8Array(await fileBlob.arrayBuffer());
+      const safeFile = storagePath.split('/').pop() || 'client-spec.pdf';
+      attachments.push({
+        filename: safeFile,
+        content: bytesToBase64(buf),
+      });
+    }
+  } catch {
+    // Signed link still included in email body if attachment read fails
+  }
+
+  const mpText = (totalPixels / 1_000_000).toFixed(2);
+  const subtotalText = estimatedSubtotal > 0
+    ? `₹${estimatedSubtotal.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
+    : 'Not priced / Spec only';
+  const subject = `[LED WallPro PDF] ${projectName} — ${clientName}`;
+  const html = `
+    <div style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:600px;color:#0f172a;line-height:1.5;">
+      <div style="background:#0b111e;color:#fff;padding:16px 20px;border-radius:8px 8px 0 0;">
+        <h2 style="margin:0;font-size:18px;">New Client Spec PDF Exported</h2>
+        <p style="margin:4px 0 0;font-size:12px;color:#94a3b8;">Connect Media Solutions • LED WallPro Archive</p>
+      </div>
+      <div style="border:1px solid #cbd5e1;border-top:none;padding:18px 20px;border-radius:0 0 8px 8px;">
+        <table style="width:100%;border-collapse:collapse;font-size:13px;">
+          <tr><td style="padding:6px 0;color:#64748b;">Project</td><td style="padding:6px 0;font-weight:700;text-align:right;">${escapeHtml(projectName)}</td></tr>
+          <tr><td style="padding:6px 0;color:#64748b;">Client</td><td style="padding:6px 0;font-weight:700;text-align:right;">${escapeHtml(clientName)}</td></tr>
+          <tr><td style="padding:6px 0;color:#64748b;">Exported By</td><td style="padding:6px 0;font-weight:600;text-align:right;">${escapeHtml(caller.email || caller.id)}</td></tr>
+          <tr><td style="padding:6px 0;color:#64748b;">Cabinets / Modules</td><td style="padding:6px 0;font-weight:700;text-align:right;">${escapeHtml(totalCabinets)}</td></tr>
+          <tr><td style="padding:6px 0;color:#64748b;">Total Pixels</td><td style="padding:6px 0;font-weight:700;text-align:right;">${escapeHtml(totalPixels.toLocaleString('en-IN'))} px (${escapeHtml(mpText)} MP)</td></tr>
+          <tr><td style="padding:6px 0;color:#64748b;">Estimated Subtotal</td><td style="padding:6px 0;font-weight:700;text-align:right;">${escapeHtml(subtotalText)}</td></tr>
+        </table>
+        ${signedLink ? `<p style="margin:18px 0 8px;"><a href="${escapeHtml(signedLink)}" style="display:inline-block;background:#0284c7;color:#fff;text-decoration:none;font-weight:700;padding:10px 16px;border-radius:6px;">Download PDF (24h Signed Link)</a></p>` : ''}
+        <p style="margin:14px 0 0;font-size:11px;color:#64748b;">
+          Archived path: <code>${escapeHtml(storagePath)}</code><br/>
+          Connect Media Solutions • CK 15/13, Bulanala, Varanasi 221001 • +91-8299883006 • connectmediasolutions.in
+        </p>
+      </div>
+    </div>
+  `;
+
+  // 4. Send email via Resend API
+  try {
+    const emailResp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendApiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromEmail,
+        to: [notifyTo],
+        subject,
+        html,
+        ...(attachments.length > 0 ? { attachments } : {}),
+      }),
+    });
+
+    if (!emailResp.ok) {
+      const errText = (await emailResp.text()).slice(0, 240);
+      await adminClient
+        .from('client_pdf_exports')
+        .update({ emailed_status: 'failed' })
+        .eq('id', exportId);
+      return jsonResponse({ ok: false, emailedStatus: 'failed', error: `Email provider error: ${errText}` }, 502);
+    }
+
+    await adminClient
+      .from('client_pdf_exports')
+      .update({ emailed_status: 'emailed' })
+      .eq('id', exportId);
+
+    return jsonResponse({ ok: true, emailedStatus: 'emailed', attached: attachments.length > 0 });
+  } catch (err) {
+    await adminClient
+      .from('client_pdf_exports')
+      .update({ emailed_status: 'failed' })
+      .eq('id', exportId);
+    return jsonResponse({ ok: false, emailedStatus: 'failed', error: String(err).slice(0, 200) }, 502);
+  }
+});

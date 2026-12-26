@@ -71,6 +71,8 @@ export const DEFAULT_STUDIO_STATE = {
     camPitch: 24,
     camZoom: 1.0,
     bomChecked: {},
+    lastSavedConfigId: null,
+    lastSavedVersion: 0,
   },
   customCabinets: [],
   editingCustomId: null,
@@ -740,7 +742,7 @@ export function closeStudioMatrixModal() {
   document.getElementById('studio-matrix-modal')?.classList.add('hidden');
 }
 
-function buildStudioPrintHtml(studio, snap, effBrand) {
+export function buildStudioPrintHtml(studio, snap, effBrand) {
   const { matrix, curve, room } = snap;
   const wmUrl = getLockedWatermarkPageDataUrl();
   const wmImg = wmUrl ? `<img class="pq-watermark-overlay" src="${wmUrl}" alt="" aria-hidden="true" />` : '';
@@ -790,8 +792,9 @@ function buildStudioPrintHtml(studio, snap, effBrand) {
       <div class="pq-box" style="margin-bottom:10px;">
         <h3>3. Immersive LED Room (${esc(room.modeLabel)} — ${room.widthM}×${room.lengthM}×${room.heightM} m)</h3>
         <div class="pq-rows">
-          <div class="pq-row"><span>Room Totals</span><strong>${room.totalCabinets} cabs • ${room.totalAreaSqM} m² • ${room.megapixels} MP • ${room.totalMaxKw} kW • ${f0(room.totalWeightKg)} kg</strong></div>
-          ${room.surfaces.map((s) => `<div class="pq-row"><span>${esc(s.label)} (P${s.pitchMm})</span><strong>${s.cols}×${s.rows} = ${s.qty}× (${s.resW}×${s.resH} px)</strong></div>`).join('')}
+          <div class="pq-row"><span>Room Totals</span><strong>${room.totalCabinets} cabs • ${room.totalAreaSqM} m² • ${room.totalPixels.toLocaleString('en-IN')} px (${room.megapixels} MP) • ${room.totalMaxKw} kW • ${f0(room.totalWeightKg)} kg</strong></div>
+          <div class="pq-row"><span>Control Ecosystem &amp; Redundancy</span><strong>${esc(room.controllerBrand)} • ${room.redundancy ? '1+1 Hot-Backup ENABLED' : 'Single Path'} • ${room.totalPorts} ports</strong></div>
+          ${room.surfaces.map((s) => `<div class="pq-row"><span>${esc(s.label)} (P${s.pitchMm} • ${esc(s.cabinetSku)})</span><strong>${s.cols}×${s.rows} = ${s.qty}× • ${s.resW}×${s.resH} px (${s.megapixels} MP)</strong></div>`).join('')}
           ${room.bomChecklist.map((b) => `<div class="pq-row"><span>${esc(b.group)}</span><strong>${esc(b.item)}</strong></div>`).join('')}
         </div>
       </div>

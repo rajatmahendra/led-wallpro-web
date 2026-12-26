@@ -9,9 +9,9 @@ export const LOCKED_CMS_WATERMARK = Object.freeze({
   company: 'CONNECT MEDIA SOLUTIONS',
   companyTitle: 'Connect Media Solutions',
   gstin: 'GSTIN: 09AOXPR4212G1ZI',
-  address: 'CK 15/13, Sudiya, Varanasi, Uttar Pradesh — 221001',
-  addressShort: 'CK 15/13, Sudiya, Varanasi, UP — 221001',
-  contact: '+91 8299883006 • info@connectmediasolutions.in',
+  address: 'CK 15/13, Bulanala, Varanasi 221001',
+  addressShort: 'CK 15/13, Bulanala, Varanasi 221001',
+  contact: '+91-8299883006 • info@connectmediasolutions.in',
   website: 'connectmediasolutions.in',
   angleDeg: -28,
 });
@@ -1057,6 +1057,164 @@ export async function renderFlattenedQuotePdfBlob({
 
   const pdfBytes = buildRasterPdfBytes(pages, {
     title: `${effBrand.displayName || LOCKED_CMS_WATERMARK.companyTitle} — ${state.pricing.quoteRef}`,
+  });
+  return new Blob([pdfBytes], { type: 'application/pdf' });
+}
+
+/**
+ * Generates a flattened, rasterized A4 PDF Blob for the Studio tab
+ * (Cabinet Matrix, Curve Planner & Immersive LED Room) with the mandatory
+ * locked Connect Media Solutions watermark composited into the page image.
+ */
+export async function renderFlattenedStudioPdfBlob({
+  snap,
+  effBrand,
+  logoSrc,
+  projectName = 'Studio Spec',
+}) {
+  const { matrix, curve, room } = snap || {};
+  const logoImg = await loadImageSafe(logoSrc);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(LOGICAL_W * RASTER_SCALE);
+  canvas.height = Math.round(LOGICAL_H * RASTER_SCALE);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Could not allocate canvas context for Studio PDF');
+  }
+  ctx.scale(RASTER_SCALE, RASTER_SCALE);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+  // Header bar
+  ctx.fillStyle = '#0B111E';
+  ctx.fillRect(0, 0, LOGICAL_W, 74);
+  if (logoImg) {
+    ctx.save();
+    drawRoundRect(ctx, 24, 16, 40, 40, 6);
+    ctx.clip();
+    ctx.drawImage(logoImg, 24, 16, 40, 40);
+    ctx.restore();
+  }
+  const brandName = effBrand?.displayName || LOCKED_CMS_WATERMARK.companyTitle;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `800 15px ${FONT_SANS}`;
+  ctx.fillText(truncateText(ctx, brandName, 360), logoImg ? 74 : 26, 33);
+  ctx.fillStyle = '#94A3B8';
+  ctx.font = `500 8.5px ${FONT_SANS}`;
+  ctx.fillText('Cabinet Matrix, Curve Planner & Immersive Room Studio Spec', logoImg ? 74 : 26, 47);
+  ctx.fillText(
+    truncateText(ctx, `${LOCKED_CMS_WATERMARK.address} • ${LOCKED_CMS_WATERMARK.contact}`, 380),
+    logoImg ? 74 : 26,
+    60,
+  );
+
+  // Badge on right
+  ctx.fillStyle = '#0284C7';
+  drawRoundRect(ctx, 456, 19, 114, 20, 4);
+  ctx.fill();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `700 8px ${FONT_SANS}`;
+  ctx.textAlign = 'center';
+  ctx.fillText('STUDIO SPEC PDF', 513, 32);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = `500 8px ${FONT_SANS}`;
+  const dateStr = new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+  ctx.fillText(truncateText(ctx, projectName, 145), 570, 50);
+  ctx.fillText(dateStr, 570, 61);
+  ctx.textAlign = 'left';
+
+  let curY = 88;
+  // Section 1: Cabinet Matrix
+  if (matrix) {
+    const mxRows = [
+      ['Total Size / Aspect', `${f2(matrix.totalWFt)}×${f2(matrix.totalHFt)} ft (${f2(matrix.totalWM)}×${f2(matrix.totalHM)} m) • ${matrix.aspectRatio}`],
+      ['Resolution / Pitch', `${matrix.totalResW}×${matrix.totalResH} px (${matrix.megapixels} MP) • P${matrix.pitchMm}`],
+      ['Weight / Power', `${f0(matrix.totalWeightKg)} kg • ${f2(matrix.totalMaxKw)} kW max / ${f2(matrix.totalAvgKw)} kW avg`],
+      ['Controller / Ports', `${matrix.controllerRec.qty}× ${matrix.controllerRec.controller.brand} ${matrix.controllerRec.controller.model} (${matrix.dataPortsUsed} ports)`],
+      ['Spares', `${matrix.sparePct}% (+${matrix.spareCabinets} cab eq. / +${matrix.spareModules} est. modules)`],
+    ];
+    for (const b of (matrix.breakdown || []).slice(0, 5)) {
+      mxRows.push([`${b.cabinet.sku} (${b.wMm}×${b.hMm} mm)`, `${b.qty}× • ${b.totalWeightKg} kg • ${(b.totalMaxW / 1000).toFixed(2)} kW`]);
+    }
+    const mxH = 26 + mxRows.length * 16;
+    drawSectionBox(ctx, 24, curY, LOGICAL_W - 48, mxH, `1. CABINET MATRIX (${matrix.fitMode} • ${matrix.rounding})`, mxRows);
+    curY += mxH + 12;
+  }
+
+  // Section 2: Curved Screen Planner
+  if (curve) {
+    const cvRows = [
+      ['Selected Cabinet', `${curve.cabinet.sku} (${curve.cabinet.wMm}×${curve.cabinet.hMm} mm)`],
+      ['Arc / Chord / Radius', `Arc ${curve.arcLengthM} m • Chord ${curve.chordWidthM} m • R=${curve.radiusM} m • Depth ${curve.sagittaM} m`],
+      ['Joint Lock Check', `${curve.requiredAnglePerJoint}° / joint (limit ±${curve.directionalLimit}°) — ${curve.status}`],
+      ['Recommended Design', `${curve.recommendation.cabinet.name} @ ${curve.recommendation.jointAngleDeg}° (${curve.recommendation.recommendedPitch})`],
+    ];
+    const cvH = 26 + cvRows.length * 16;
+    drawSectionBox(ctx, 24, curY, LOGICAL_W - 48, cvH, `2. CURVED SCREEN PLANNER (${curve.direction} • ${curve.env})`, cvRows);
+    curY += cvH + 12;
+  }
+
+  // Section 3: Immersive LED Room
+  if (room) {
+    const rmRows = [
+      ['Room Totals', `${room.totalCabinets} cabs • ${room.totalAreaSqM} m² • ${room.totalPixels.toLocaleString('en-IN')} px (${room.megapixels} MP)`],
+      ['Power / Weight', `${room.totalMaxKw} kW max • ${room.totalAvgKw} kW avg • ${f0(room.totalWeightKg)} kg`],
+      ['Control & Redundancy', `${room.controllerBrand} • ${room.redundancy ? '1+1 Hot-Backup ENABLED' : 'Single Path'} • ${room.totalPorts} ports`],
+    ];
+    for (const s of (room.surfaces || []).slice(0, 6)) {
+      rmRows.push([
+        `${s.label} (P${s.pitchMm} • ${s.cabinetSku})`,
+        `${s.cols}×${s.rows} = ${s.qty}× • ${s.resW}×${s.resH} px (${s.megapixels} MP)`,
+      ]);
+    }
+    for (const b of (room.bomChecklist || []).slice(0, 6)) {
+      rmRows.push([b.group, truncateText(ctx, b.item, 320)]);
+    }
+    const maxRmH = Math.max(90, LOGICAL_H - curY - 78);
+    const rmH = Math.min(maxRmH, 26 + rmRows.length * 15);
+    const maxFitRows = Math.max(3, Math.floor((rmH - 26) / 15));
+    drawSectionBox(
+      ctx,
+      24,
+      curY,
+      LOGICAL_W - 48,
+      rmH,
+      `3. IMMERSIVE LED ROOM (${room.modeLabel} — ${room.widthM}×${room.lengthM}×${room.heightM} m)`,
+      rmRows.slice(0, maxFitRows),
+    );
+  }
+
+  // Locked footer
+  const footerTop = LOGICAL_H - 60;
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 0.8;
+  ctx.beginPath();
+  ctx.moveTo(24, footerTop);
+  ctx.lineTo(LOGICAL_W - 24, footerTop);
+  ctx.stroke();
+
+  ctx.fillStyle = '#475569';
+  ctx.font = `500 7.2px ${FONT_SANS}`;
+  ctx.fillText('Indicative engineering specification; confirm structural drawings, rigging loads & site power on-site.', 24, footerTop + 14);
+  ctx.fillStyle = '#0B111E';
+  ctx.font = `700 7.3px ${FONT_SANS}`;
+  ctx.fillText(
+    `${LOCKED_CMS_WATERMARK.companyTitle} • ${LOCKED_CMS_WATERMARK.gstin} • ${LOCKED_CMS_WATERMARK.address} • ${LOCKED_CMS_WATERMARK.contact} • ${LOCKED_CMS_WATERMARK.website}`,
+    24,
+    footerTop + 28,
+    LOGICAL_W - 48,
+  );
+  ctx.fillStyle = '#64748B';
+  ctx.font = `500 6.8px ${FONT_SANS}`;
+  ctx.fillText('Archived flattened PDF — diagonal watermark permanently baked into page raster.', 24, footerTop + 41);
+
+  // Mandatory locked diagonal watermark across entire Studio page
+  drawLockedWatermarkOnCanvas(ctx, LOGICAL_W, LOGICAL_H);
+
+  const bytes = await canvasToJpegBytes(canvas, 0.91);
+  const pdfBytes = buildRasterPdfBytes([{ bytes, width: canvas.width, height: canvas.height }], {
+    title: `${brandName} — ${projectName}`,
   });
   return new Blob([pdfBytes], { type: 'application/pdf' });
 }

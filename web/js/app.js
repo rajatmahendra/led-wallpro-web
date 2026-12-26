@@ -49,13 +49,28 @@ import {
   getLockedWatermarkPageDataUrl,
   LOCKED_CMS_WATERMARK,
   renderFlattenedQuotePdfBlob,
+  renderFlattenedStudioPdfBlob,
 } from './pdf-export.js';
 import {
+  archiveAndNotifyClientPdf,
+  createSignedPdfUrl,
+  isArchiveAdmin,
+  listArchivedPdfExports,
+} from './pdf-archive.js';
+import {
+  buildStudioPrintHtml,
   closeStudioMatrixModal,
+  computeStudioSnapshot,
   DEFAULT_STUDIO_STATE,
   destroyStudioCanvases,
   renderStudioTab,
 } from './studio-ui.js';
+import { buildStudioExportJson } from './studio-catalog.js';
+import {
+  buildBomCsv,
+  buildRoomConfigPayload,
+  saveRoomConfig,
+} from './room-configs.js';
 
 const STORAGE_KEY = 'led_wallpro_pwa_v1';
 
@@ -285,7 +300,7 @@ function syncEntitlementDebugObject() {
     error: d.profileError || d.getUserError || d.getSessionError || null,
     lastEvent: d.lastEvent,
     lastCheckedAt: d.lastCheckedAt,
-    swCache: 'led-wallpro-v12',
+    swCache: 'led-wallpro-v15',
   };
 }
 
@@ -325,10 +340,15 @@ function syncEntitlementUI() {
 
   exportLock?.classList.toggle('hidden', ent.isPro);
   nav3dLock?.classList.toggle('hidden', ent.isPro);
+  const canViewArchive = isArchiveAdmin(authState.user, authState.profile);
+  document.getElementById('exp-pop-archive')?.classList.toggle('hidden', !canViewArchive);
+  document.getElementById('profile-pdf-archive-section')?.classList.toggle('hidden', !canViewArchive);
   applyHeaderBranding();
+  syncExportPopoverContext();
 }
 
 function switchTab(tabId) {
+  closeExportPopover();
   if (tabId === 'view3d' && !getEnt().isPro) {
     openUpgradeModal('Interactive 3D View');
     return;
@@ -2253,6 +2273,385 @@ function syncInclude3dUI() {
   }
 }
 
+const TAB_LABELS = {
+  calc: 'Calc',
+  pixels: 'Pixels',
+  view3d: '3D View',
+  studio: 'Studio',
+  diagnose: 'Diagnose',
+  guide: 'Guide',
+};
+
+const STUDIO_SUB_LABELS = {
+  catalog: 'Catalog',
+  matrix: 'Matrix',
+  curve: 'Curve',
+  room: '3D Room',
+};
+
+function getActiveContextLabel() {
+  const tab = state.activeTab || 'calc';
+  if (tab === 'studio') {
+    const sub = STUDIO_SUB_LABELS[state.studio?.subTab] || 'Matrix';
+    return `Studio • ${sub}`;
+  }
+  return TAB_LABELS[tab] || 'Calc';
+}
+
+function syncExportPopoverContext() {
+  const ctxEl = document.getElementById('export-popover-ctx');
+  const pdfSub = document.getElementById('exp-pop-pdf-sub');
+  const cloudSub = document.getElementById('exp-pop-cloud-sub');
+  if (ctxEl) {
+    ctxEl.textContent = `Active: ${getActiveContextLabel()}`;
+  }
+  if (pdfSub) {
+    const isPro = getEnt().isPro;
+    if (!isPro) {
+      pdfSub.textContent = 'Pro • Watermarked spec & quote PDF';
+    } else if (state.activeTab === 'studio') {
+      pdfSub.textContent = 'Print Studio matrix, curve & room spec';
+    } else {
+      pdfSub.textContent = 'Flattened watermarked quote & spec PDF';
+    }
+  }
+  if (cloudSub) {
+    const savedId = state.studio?.room?.lastSavedConfigId;
+    const savedVer = Number(state.studio?.room?.lastSavedVersion) || 0;
+    if (!authState.user?.id) {
+      cloudSub.textContent = 'Sign in to save to led_room_configs';
+    } else if (savedId && savedVer > 0) {
+      cloudSub.textContent = `Update saved config (v${savedVer} → v${savedVer + 1})`;
+    } else {
+      cloudSub.textContent = 'Save active Studio room to led_room_configs';
+    }
+  }
+}
+
+function closeExportPopover() {
+  const pop = document.getElementById('export-popover');
+  const btn = document.getElementById('export-btn');
+  if (pop) pop.classList.add('hidden');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+function toggleExportPopover(e) {
+  e?.stopPropagation();
+  const pop = document.getElementById('export-popover');
+  const btn = document.getElementById('export-btn');
+  if (!pop || !btn) return;
+  const willOpen = pop.classList.contains('hidden');
+  if (willOpen) {
+    syncExportPopoverContext();
+    pop.classList.remove('hidden');
+    btn.setAttribute('aria-expanded', 'true');
+  } else {
+    closeExportPopover();
+  }
+}
+
+let pdfStatusTimer = null;
+
+function setPdfArchiveStatusBadge(mode, text) {
+  const badge = document.getElementById('pdf-archive-status-badge');
+  const label = document.getElementById('pdf-status-text');
+  if (!badge || !label) return;
+  badge.classList.remove('hidden', 'ok', 'queued');
+  if (mode === 'ok') badge.classList.add('ok');
+  else if (mode === 'queued') badge.classList.add('queued');
+  label.textContent = text;
+  if (pdfStatusTimer) {
+    clearTimeout(pdfStatusTimer);
+    pdfStatusTimer = null;
+  }
+  if (mode === 'ok' || mode === 'queued') {
+    pdfStatusTimer = setTimeout(() => {
+      badge.classList.add('hidden');
+    }, 9000);
+  }
+}
+
+function runBackgroundPdfArchive({
+  pdfBlob,
+  roomConfigId = null,
+  projectName,
+  clientName,
+  totalCabinets,
+  totalPixels,
+  estimatedSubtotal,
+}) {
+  setPdfArchiveStatusBadge('working', 'PDF downloaded • Archiving…');
+  archiveAndNotifyClientPdf({
+    pdfBlob,
+    userId: authState.user?.id || null,
+    roomConfigId,
+    projectName,
+    clientName,
+    totalCabinets,
+    totalPixels,
+    estimatedSubtotal,
+  }).then((res) => {
+    if (res.status === 'archived_emailed') {
+      setPdfArchiveStatusBadge('ok', 'PDF downloaded • Archived & emailed');
+    } else {
+      console.warn('[PDF Archive] Queued:', res.error?.message || res.error || 'offline');
+      setPdfArchiveStatusBadge('queued', 'PDF downloaded • Queued');
+    }
+  }).catch((err) => {
+    console.warn('[PDF Archive] Unexpected error:', err);
+    setPdfArchiveStatusBadge('queued', 'PDF downloaded • Queued');
+  });
+}
+
+async function handleExportPopPdf() {
+  closeExportPopover();
+  if (!getEnt().isPro) {
+    openUpgradeModal('Client Spec PDF / Print');
+    return;
+  }
+  if (state.activeTab === 'studio') {
+    const snap = computeStudioSnapshot(state.studio);
+    const sheet = document.getElementById('print-quote-sheet');
+    if (sheet) {
+      sheet.innerHTML = buildStudioPrintHtml(state.studio, snap, getEffectiveBrand());
+    }
+    showToast('Generating watermarked Studio Client Spec PDF…');
+    const effBrand = getEffectiveBrand();
+    const room = snap.room;
+    const projectName = room
+      ? `${room.modeLabel} (${room.widthM}×${room.lengthM}×${room.heightM} m)`
+      : (state.input.buildName || 'Studio LED Spec');
+    try {
+      const logoSrc = effBrand.logoSrc && effBrand.logoSrc.startsWith('data:image/')
+        ? effBrand.logoSrc
+        : await resolveLogoDataUrl();
+      const pdfBlob = await renderFlattenedStudioPdfBlob({
+        snap,
+        effBrand,
+        logoSrc,
+        projectName,
+      });
+      const dateTag = new Date().toISOString().slice(0, 10);
+      const fname = `${safeFilenamePart(projectName)}_Client_Spec_${dateTag}.pdf`;
+      triggerFileDownload(pdfBlob, fname, 'application/pdf');
+      showToast(`Downloaded ${fname}`);
+      runBackgroundPdfArchive({
+        pdfBlob,
+        roomConfigId: state.studio?.room?.lastSavedConfigId || null,
+        projectName,
+        clientName: state.pricing.clientName || 'Client Proposal',
+        totalCabinets: room?.totalCabinets || snap.matrix?.totalCabinets || 0,
+        totalPixels: room?.totalPixels || snap.matrix?.totalPixels || 0,
+        estimatedSubtotal: 0,
+      });
+    } catch (err) {
+      console.warn('[Studio PDF] Falling back to browser print preview:', err);
+      setPdfArchiveStatusBadge('queued', 'PDF downloaded • Queued');
+      setTimeout(() => window.print(), 80);
+    }
+    return;
+  }
+  exportQuotePdf();
+}
+
+function closePdfArchiveModal() {
+  document.getElementById('pdf-archive-modal')?.classList.add('hidden');
+}
+
+async function loadAndRenderPdfArchive() {
+  const listEl = document.getElementById('pdf-archive-list');
+  const summaryEl = document.getElementById('pdf-archive-summary');
+  if (!listEl) return;
+  if (!isArchiveAdmin(authState.user, authState.profile)) {
+    listEl.innerHTML = `<div class="alert">Restricted to Connect Media Solutions owner/admin accounts.</div>`;
+    summaryEl?.classList.add('hidden');
+    return;
+  }
+  listEl.innerHTML = `<div class="card-sub">Loading archived PDFs from <code>client-spec-pdfs</code>…</div>`;
+  const { data, error } = await listArchivedPdfExports(100);
+  if (error) {
+    summaryEl?.classList.add('hidden');
+    listEl.innerHTML = `<div class="alert">Could not load PDF archive: ${esc(error.message || 'Table/policy not configured')}</div>`;
+    return;
+  }
+  if (!data.length) {
+    summaryEl?.classList.add('hidden');
+    listEl.innerHTML = `<div class="card-sub">No Client Spec PDF exports archived yet.</div>`;
+    return;
+  }
+  const emailedCount = data.filter((row) => row.emailed_status === 'emailed' || row.emailed_status === 'sent').length;
+  if (summaryEl) {
+    summaryEl.classList.remove('hidden');
+    summaryEl.innerHTML = `<span><strong>${data.length}</strong> archived PDFs</span> • <span><strong>${emailedCount}</strong> emailed</span> • <span>Private bucket: <code>client-spec-pdfs</code></span>`;
+  }
+  listEl.innerHTML = data.map((row) => {
+    const dt = row.created_at
+      ? new Date(row.created_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+      : '—';
+    const mp = ((Number(row.total_pixels) || 0) / 1e6).toFixed(2);
+    const subInr = Number(row.estimated_subtotal) || 0;
+    const subLabel = subInr > 0 ? ` • ${formatMoney(subInr)}` : '';
+    const st = String(row.emailed_status || 'pending').toLowerCase();
+    const safeSt = ['emailed', 'sent', 'queued', 'pending', 'failed'].includes(st) ? st : 'pending';
+    return `
+      <div class="archive-row">
+        <div class="archive-meta">
+          <div class="archive-title">${esc(row.project_name || 'Client Spec PDF')}</div>
+          <div class="archive-sub">
+            <strong>${esc(row.client_name || 'Walk-in Client')}</strong> • ${esc(dt)}
+          </div>
+          <div class="archive-sub mono">
+            ${f0(row.total_cabinets || 0)} cabs/mod • ${mp} MP${esc(subLabel)}
+          </div>
+        </div>
+        <div class="archive-actions">
+          <span class="archive-status-pill ${safeSt}">${esc(safeSt)}</span>
+          <button class="chip" type="button" data-archive-dl="${esc(row.storage_path || '')}">⬇ Download PDF</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  listEl.querySelectorAll('[data-archive-dl]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const storagePath = btn.dataset.archiveDl;
+      if (!storagePath) return;
+      btn.disabled = true;
+      const prev = btn.textContent;
+      btn.textContent = 'Signing…';
+      try {
+        const { signedUrl, error: signErr } = await createSignedPdfUrl(storagePath, 60);
+        if (signErr || !signedUrl) {
+          showToast(signErr?.message || 'Could not create signed download link');
+          return;
+        }
+        window.open(signedUrl, '_blank', 'noopener,noreferrer');
+        showToast('Opened 60s signed PDF download link');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    });
+  });
+}
+
+async function openPdfArchiveModal() {
+  if (!isArchiveAdmin(authState.user, authState.profile)) {
+    showToast('PDF Archive is restricted to Connect Media Solutions admins');
+    return;
+  }
+  closeExportPopover();
+  closeProfileModal();
+  document.getElementById('pdf-archive-modal')?.classList.remove('hidden');
+  await loadAndRenderPdfArchive();
+}
+
+function handleExportPopCsv() {
+  closeExportPopover();
+  const r = calculateWall(state.input, state.spares);
+  const q = calculateQuote(r, state.pricing);
+  const studioSnap = computeStudioSnapshot(state.studio);
+  const csv = buildBomCsv({
+    activeTab: state.activeTab,
+    studioSubTab: state.studio?.subTab,
+    studioSnap,
+    report: r,
+    quote: q,
+    gstPct: state.pricing.gstPct,
+  });
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const ctxTag = safeFilenamePart(getActiveContextLabel().replace(/[^a-zA-Z0-9]+/g, '_'));
+  const fname = `LED_WallPro_${ctxTag}_BOM_${dateTag}.csv`;
+  triggerFileDownload(csv, fname, 'text/csv;charset=utf-8');
+  showToast(`Exported Swipe CSV (HSN 85285900): ${fname}`);
+}
+
+async function handleExportPopCloudRoom() {
+  closeExportPopover();
+  if (!authState.user?.id) {
+    showToast('Sign in to save Room Config to cloud');
+    openAuthModal('signin');
+    return;
+  }
+  const btn = document.getElementById('exp-pop-cloud-room');
+  if (btn) btn.disabled = true;
+  showToast('Saving Room Config to Supabase…');
+  try {
+    const studioSnap = computeStudioSnapshot(state.studio);
+    const result = await saveRoomConfig({
+      userId: authState.user.id,
+      roomResult: studioSnap.room,
+      existingId: state.studio.room.lastSavedConfigId || null,
+      existingVersion: state.studio.room.lastSavedVersion || 0,
+      bomChecked: state.studio.room.bomChecked || {},
+    });
+    if (result.error) {
+      const msg = result.error.message || 'Could not save room config';
+      showToast(`Save failed: ${msg}`);
+      return;
+    }
+    if (result.data?.id) {
+      state.studio.room.lastSavedConfigId = result.data.id;
+    }
+    const ver = result.version ?? (Number(state.studio.room.lastSavedVersion) || 0) + 1;
+    state.studio.room.lastSavedVersion = ver;
+    saveState();
+    syncExportPopoverContext();
+    showToast(`Saved Room Config (${result.isUpdate ? 'updated ' : ''}v${ver})`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function handleExportPopJson() {
+  closeExportPopover();
+  const r = calculateWall(state.input, state.spares);
+  const q = calculateQuote(r, state.pricing);
+  const studioSnap = computeStudioSnapshot(state.studio);
+  const roomPayload = buildRoomConfigPayload(studioSnap.room, {
+    bomChecked: state.studio.room.bomChecked || {},
+  });
+  const effBrand = getEffectiveBrand();
+  const studioJson = buildStudioExportJson({
+    studioState: state.studio,
+    matrixResult: studioSnap.matrix,
+    curveResult: studioSnap.curve,
+    roomResult: studioSnap.room,
+    customCabinets: state.studio.customCabinets || [],
+    brandMeta: {
+      company: effBrand.displayName,
+      gstin: LOCKED_CMS_WATERMARK.gstin,
+      website: LOCKED_CMS_WATERMARK.website,
+    },
+  });
+  const backup = {
+    schema: 'led-wallpro-export-v2',
+    activeTab: state.activeTab,
+    activeContext: getActiveContextLabel(),
+    exportedAt: new Date().toISOString(),
+    led_room_config: roomPayload,
+    studio: studioJson,
+    calcSummary: {
+      input: state.input,
+      dimensionsFt: { w: Number(r.exactWft.toFixed(2)), h: Number(r.exactHft.toFixed(2)), areaSqFt: Number(r.areaSqFt.toFixed(2)) },
+      resolutionPx: { w: r.totalResW, h: r.totalResH, total: r.totalResW * r.totalResH },
+      pitchLabel: r.pitchLabel,
+      mountType: r.isMagneticFrame ? 'MAGNETIC' : 'CABINET',
+      totalModules: r.totalModules,
+      totalCabinets: r.cabinet?.totalCabinets ?? 0,
+      maxKw: Number((r.maxPowerW / 1000).toFixed(2)),
+      gstPct: state.pricing.gstPct,
+      quoteGrandTotalInr: q?.grandTotal || 0,
+      quoteRef: state.pricing.quoteRef,
+    },
+  };
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const ctxTag = safeFilenamePart(getActiveContextLabel().replace(/[^a-zA-Z0-9]+/g, '_'));
+  const fname = `LED_WallPro_${ctxTag}_Backup_${dateTag}.json`;
+  triggerFileDownload(JSON.stringify(backup, null, 2), fname, 'application/json');
+  showToast(`Downloaded JSON backup: ${fname}`);
+}
+
 function openExportModal() {
   if (!getEnt().isPro) {
     openUpgradeModal('Export Quote & PDF');
@@ -2310,8 +2709,20 @@ async function exportQuotePdf() {
     const fname = `${safeFilenamePart(state.pricing.quoteRef)}_${modeTag}_${pageTag}_Quote.pdf`;
     triggerFileDownload(pdfBlob, fname, 'application/pdf');
     showToast(`Downloaded ${fname}`);
+    const totalCabinets = r.isMagneticFrame ? r.totalModules : (r.cabinet?.totalCabinets || 0);
+    const totalPixels = (r.totalResW || 0) * (r.totalResH || 0);
+    runBackgroundPdfArchive({
+      pdfBlob,
+      roomConfigId: state.activeTab === 'studio' ? (state.studio?.room?.lastSavedConfigId || null) : null,
+      projectName: `${state.input.buildName || 'LED Wall'} (${state.pricing.quoteRef})`,
+      clientName: state.pricing.clientName || 'Client Proposal',
+      totalCabinets,
+      totalPixels,
+      estimatedSubtotal: q?.subtotal || q?.grandTotal || 0,
+    });
   } catch (err) {
     console.warn('[PDF Export] Falling back to browser print preview:', err);
+    setPdfArchiveStatusBadge('queued', 'PDF downloaded • Queued');
     setTimeout(() => window.print(), 80);
   }
 }
@@ -2931,9 +3342,42 @@ function init() {
     showToast('Signed out');
   });
 
-  // Export Modal Wiring
+  // Export Popover & Modal Wiring
   const exportModal = document.getElementById('export-modal');
-  document.getElementById('export-btn')?.addEventListener('click', openExportModal);
+  document.getElementById('export-btn')?.addEventListener('click', toggleExportPopover);
+  document.getElementById('exp-pop-pdf')?.addEventListener('click', handleExportPopPdf);
+  document.getElementById('exp-pop-csv')?.addEventListener('click', handleExportPopCsv);
+  document.getElementById('exp-pop-cloud-room')?.addEventListener('click', handleExportPopCloudRoom);
+  document.getElementById('exp-pop-json')?.addEventListener('click', handleExportPopJson);
+  document.getElementById('exp-pop-more')?.addEventListener('click', () => {
+    closeExportPopover();
+    openExportModal();
+  });
+  document.getElementById('exp-pop-archive')?.addEventListener('click', openPdfArchiveModal);
+  document.getElementById('btn-open-pdf-archive')?.addEventListener('click', openPdfArchiveModal);
+  document.getElementById('btn-refresh-pdf-archive')?.addEventListener('click', loadAndRenderPdfArchive);
+  document.getElementById('close-pdf-archive-modal')?.addEventListener('click', closePdfArchiveModal);
+  document.getElementById('done-pdf-archive-modal')?.addEventListener('click', closePdfArchiveModal);
+  document.getElementById('pdf-archive-modal')?.addEventListener('click', (e) => {
+    if (e.target === document.getElementById('pdf-archive-modal')) closePdfArchiveModal();
+  });
+  document.getElementById('pdf-status-close')?.addEventListener('click', () => {
+    document.getElementById('pdf-archive-status-badge')?.classList.add('hidden');
+    if (pdfStatusTimer) {
+      clearTimeout(pdfStatusTimer);
+      pdfStatusTimer = null;
+    }
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target?.closest?.('.export-anchor')) {
+      closeExportPopover();
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      closeExportPopover();
+    }
+  });
   document.getElementById('close-export-modal')?.addEventListener('click', closeExportModal);
   document.getElementById('done-export-modal')?.addEventListener('click', closeExportModal);
   exportModal?.addEventListener('click', (e) => { if (e.target === exportModal) closeExportModal(); });

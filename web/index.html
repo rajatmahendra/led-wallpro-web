@@ -32,11 +32,55 @@
           <span id="auth-header-label" class="auth-label">Sign In</span>
           <span id="auth-tier-badge" class="tier-pill hidden">FREE</span>
         </button>
-        <button id="export-btn" class="icon-btn export-cta" type="button" title="Export PDF Quote, 3D Views &amp; WhatsApp Summary" aria-label="Export Quote">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/></svg>
-          <span class="export-label">Export</span>
-          <span id="export-lock-dot" class="nav-lock-inline" aria-hidden="true">🔒</span>
-        </button>
+        <div class="export-anchor">
+          <button id="export-btn" class="icon-btn export-cta" type="button" title="Export Spec PDF, BOM CSV, Cloud Save &amp; JSON" aria-label="Export Menu" aria-haspopup="menu" aria-expanded="false" aria-controls="export-popover">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/></svg>
+            <span class="export-label">Export</span>
+            <span id="export-lock-dot" class="nav-lock-inline" aria-hidden="true">🔒</span>
+            <svg class="export-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div id="export-popover" class="export-popover hidden" role="menu" aria-label="Export Options">
+            <div class="export-popover-head">
+              <strong>Export &amp; Save</strong>
+              <span id="export-popover-ctx" class="export-popover-ctx">Active: Calc</span>
+            </div>
+            <button id="exp-pop-pdf" class="export-pop-item primary" type="button" role="menuitem">
+              <span class="exp-pop-ico" aria-hidden="true">📄</span>
+              <span class="exp-pop-body">
+                <strong>Client Spec PDF / Print</strong>
+                <small id="exp-pop-pdf-sub">Watermarked quote &amp; engineering sheet</small>
+              </span>
+            </button>
+            <button id="exp-pop-csv" class="export-pop-item" type="button" role="menuitem">
+              <span class="exp-pop-ico" aria-hidden="true">🧾</span>
+              <span class="exp-pop-body">
+                <strong>BOM CSV / Swipe Quote</strong>
+                <small>Cabinets, SKUs, spares • HSN 85285900</small>
+              </span>
+            </button>
+            <button id="exp-pop-cloud-room" class="export-pop-item" type="button" role="menuitem">
+              <span class="exp-pop-ico" aria-hidden="true">☁️</span>
+              <span class="exp-pop-body">
+                <strong>Save Room Config (Cloud)</strong>
+                <small id="exp-pop-cloud-sub">Supabase led_room_configs backup</small>
+              </span>
+            </button>
+            <div class="export-popover-sep" role="separator"></div>
+            <button id="exp-pop-json" class="export-pop-item muted" type="button" role="menuitem">
+              <span class="exp-pop-ico" aria-hidden="true">{}</span>
+              <span class="exp-pop-body">
+                <strong>Raw JSON (Backup)</strong>
+                <small>Developer spec backup for active tab</small>
+              </span>
+            </button>
+            <button id="exp-pop-more" class="export-pop-link" type="button" role="menuitem">
+              More formats (WhatsApp, HTML, 3D PNG) →
+            </button>
+            <button id="exp-pop-archive" class="export-pop-link hidden" type="button" role="menuitem">
+              🗂️ CMS PDF Archive (Admin) →
+            </button>
+          </div>
+        </div>
         <button id="install-btn" class="icon-btn install-cta" type="button" title="Install App / Add to Home Screen" aria-label="Install App">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
           <span class="install-label">Install</span>
@@ -295,6 +339,14 @@
         <div id="saved-projects-list" class="saved-projects-list"></div>
       </div>
 
+      <div id="profile-pdf-archive-section" class="profile-section hidden">
+        <div class="profile-section-head">
+          <strong>PDF Archive (Connect Media Solutions)</strong>
+          <button id="btn-open-pdf-archive" class="chip" type="button">🗂️ Open Archive</button>
+        </div>
+        <p class="card-sub" style="margin:0;">View exported Client Spec PDFs, email status &amp; download via 60s signed links.</p>
+      </div>
+
       <div class="profile-section">
         <div class="profile-section-head">
           <strong>Account &amp; Plan Diagnostics</strong>
@@ -330,6 +382,32 @@
       </div>
       <div id="studio-fs-inspect" class="studio-inspect-box"></div>
     </div>
+  </div>
+
+  <!-- Connect Media Solutions Admin PDF Archive Modal -->
+  <div id="pdf-archive-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pdf-archive-title">
+    <div class="modal modal-wide archive-modal">
+      <div class="card-header">
+        <div>
+          <h2 id="pdf-archive-title" class="card-title">PDF Archive — Connect Media Solutions</h2>
+          <p class="card-sub">Private <code>client-spec-pdfs</code> exports • 60s signed downloads</p>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button id="btn-refresh-pdf-archive" class="chip" type="button">↻ Refresh</button>
+          <button id="close-pdf-archive-modal" class="icon-btn" type="button" aria-label="Close PDF Archive">✕</button>
+        </div>
+      </div>
+      <div id="pdf-archive-summary" class="archive-summary-bar hidden"></div>
+      <div id="pdf-archive-list" class="archive-list" aria-live="polite"></div>
+      <button id="done-pdf-archive-modal" class="btn" type="button">Close</button>
+    </div>
+  </div>
+
+  <!-- Non-blocking PDF Archive & Email Status Badge -->
+  <div id="pdf-archive-status-badge" class="pdf-status-badge hidden" role="status" aria-live="polite">
+    <span id="pdf-status-dot" class="pdf-status-dot"></span>
+    <span id="pdf-status-text">PDF downloaded • Queued</span>
+    <button id="pdf-status-close" class="pdf-status-close" type="button" aria-label="Dismiss status">✕</button>
   </div>
 
   <!-- Toast -->

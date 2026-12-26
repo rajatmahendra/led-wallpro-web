@@ -1,0 +1,224 @@
+// LED WallPro — Private PDF Archive Upload, Metadata Logging, Signed URLs & Email Notification
+// Uses private Supabase Storage bucket `client-spec-pdfs`, table `public.client_pdf_exports`,
+// and Edge Function `notify-pdf-export`. Gracefully degrades to "queued" status when offline
+// or when cloud resources are unavailable — never blocks local PDF downloads.
+
+import { getSupabaseClient } from './auth.js';
+
+export const PDF_ARCHIVE_BUCKET = 'client-spec-pdfs';
+export const PDF_EXPORTS_TABLE = 'client_pdf_exports';
+export const NOTIFY_FUNCTION_NAME = 'notify-pdf-export';
+
+const OWNER_ADMIN_EMAILS = new Set([
+  'info@connectmediasolutions.in',
+  'rajat.mahendra4u@gmail.com',
+]);
+
+/**
+ * Checks whether the signed-in user should see the Connect Media Solutions PDF Archive view.
+ * NOTE: Real access control is enforced server-side via Postgres RLS & Storage policies.
+ */
+export function isArchiveAdmin(user, profile) {
+  if (!user?.id) return false;
+  if (profile?.is_admin === true) return true;
+  const profileRole = String(profile?.role || '').trim().toLowerCase();
+  if (profileRole === 'admin' || profileRole === 'owner') return true;
+  const appRole = String(user?.app_metadata?.role || '').trim().toLowerCase();
+  if (appRole === 'admin' || appRole === 'owner') return true;
+  const email = String(user?.email || '').trim().toLowerCase();
+  return OWNER_ADMIN_EMAILS.has(email);
+}
+
+/**
+ * Converts arbitrary project/file names into a safe lowercase path segment.
+ */
+export function slugifyPdfSegment(raw, fallback = 'client-spec') {
+  const cleaned = String(raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+  return cleaned || fallback;
+}
+
+/**
+ * Builds the exact private Storage object path:
+ * `<auth.uid()>/<room_config_id_or_draft>/<timestamp>-<slug>.pdf`
+ */
+export function buildPdfStoragePath({ userId, roomConfigId = null, projectName = 'client-spec', timestamp = Date.now() }) {
+  const uid = String(userId || '').trim();
+  if (!uid || uid.includes('..') || uid.includes('/') || uid.includes('\\')) {
+    throw new Error('Valid authenticated user ID is required for storage path.');
+  }
+  const folderRaw = roomConfigId ? String(roomConfigId).trim() : 'draft';
+  const safeFolder = folderRaw && !folderRaw.includes('..')
+    ? folderRaw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'draft'
+    : 'draft';
+  const ts = Number.isFinite(Number(timestamp)) ? Math.floor(Number(timestamp)) : Date.now();
+  const slug = slugifyPdfSegment(projectName, 'client-spec');
+  return `${uid}/${safeFolder}/${ts}-${slug}.pdf`;
+}
+
+/**
+ * Non-blocking archive & notify pipeline executed right after the local PDF download starts.
+ * Returns { status: 'archived_emailed' | 'queued', emailedStatus, exportId, storagePath, error }.
+ */
+export async function archiveAndNotifyClientPdf({
+  pdfBlob,
+  userId,
+  roomConfigId = null,
+  projectName = 'LED Wall Spec',
+  clientName = '',
+  totalCabinets = 0,
+  totalPixels = 0,
+  estimatedSubtotal = 0,
+}) {
+  if (!(pdfBlob instanceof Blob) || pdfBlob.size === 0) {
+    return { status: 'queued', emailedStatus: 'queued', exportId: null, storagePath: null, error: new Error('PDF blob missing') };
+  }
+  const client = getSupabaseClient();
+  if (!client || !userId || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+    return {
+      status: 'queued',
+      emailedStatus: 'queued',
+      exportId: null,
+      storagePath: null,
+      error: new Error(!userId ? 'Sign in required for cloud archive' : 'Offline or Supabase unavailable'),
+    };
+  }
+
+  let storagePath = null;
+  let exportId = null;
+
+  try {
+    storagePath = buildPdfStoragePath({ userId, roomConfigId, projectName });
+
+    // 1. Upload flattened PDF to private Storage bucket `client-spec-pdfs`
+    const { error: uploadError } = await client.storage
+      .from(PDF_ARCHIVE_BUCKET)
+      .upload(storagePath, pdfBlob, {
+        contentType: 'application/pdf',
+        cacheControl: '3600',
+        upsert: false,
+      });
+
+    if (uploadError) {
+      return { status: 'queued', emailedStatus: 'queued', exportId: null, storagePath, error: uploadError };
+    }
+
+    // 2. Insert metadata row into `public.client_pdf_exports`
+    const safeProject = String(projectName || 'LED Wall Spec').trim().slice(0, 140);
+    const safeClient = String(clientName || '').trim().slice(0, 140) || 'Walk-in Client';
+    const rowPayload = {
+      user_id: userId,
+      room_config_id: roomConfigId || null,
+      project_name: safeProject,
+      client_name: safeClient,
+      storage_path: storagePath,
+      total_cabinets: Math.max(0, Math.round(Number(totalCabinets) || 0)),
+      total_pixels: Math.max(0, Math.round(Number(totalPixels) || 0)),
+      estimated_subtotal: Math.max(0, Number(Number(estimatedSubtotal || 0).toFixed(2))),
+      emailed_status: 'pending',
+    };
+
+    const { data: inserted, error: insertError } = await client
+      .from(PDF_EXPORTS_TABLE)
+      .insert(rowPayload)
+      .select('id, storage_path, emailed_status')
+      .single();
+
+    if (insertError) {
+      return { status: 'queued', emailedStatus: 'queued', exportId: null, storagePath, error: insertError };
+    }
+
+    exportId = inserted?.id || null;
+
+    // 3. Trigger Edge Function `notify-pdf-export`
+    const { data: fnData, error: fnError } = await client.functions.invoke(NOTIFY_FUNCTION_NAME, {
+      body: {
+        exportId,
+        storagePath,
+        projectName: safeProject,
+        clientName: safeClient,
+        totals: {
+          totalCabinets: rowPayload.total_cabinets,
+          totalPixels: rowPayload.total_pixels,
+          estimatedSubtotal: rowPayload.estimated_subtotal,
+        },
+      },
+    });
+
+    if (fnError || fnData?.ok === false) {
+      return {
+        status: 'queued',
+        emailedStatus: 'queued',
+        exportId,
+        storagePath,
+        error: fnError || new Error(fnData?.error || 'Email notification failed'),
+      };
+    }
+
+    return {
+      status: 'archived_emailed',
+      emailedStatus: fnData?.emailedStatus || 'emailed',
+      exportId,
+      storagePath,
+      error: null,
+    };
+  } catch (err) {
+    return { status: 'queued', emailedStatus: 'queued', exportId, storagePath, error: err };
+  }
+}
+
+/**
+ * Lists archived Client Spec PDF exports from `public.client_pdf_exports` (most recent first).
+ * Server-side RLS enforces that only owner/admin accounts can view all users' exports.
+ */
+export async function listArchivedPdfExports(limit = 100) {
+  const client = getSupabaseClient();
+  if (!client) {
+    return { data: [], error: new Error('Supabase client unavailable (check connection).') };
+  }
+  try {
+    const safeLimit = Math.min(200, Math.max(1, Number(limit) || 100));
+    const { data, error } = await client
+      .from(PDF_EXPORTS_TABLE)
+      .select('id, user_id, room_config_id, project_name, client_name, storage_path, total_cabinets, total_pixels, estimated_subtotal, emailed_status, created_at')
+      .order('created_at', { ascending: false })
+      .limit(safeLimit);
+
+    if (error) return { data: [], error };
+    return { data: Array.isArray(data) ? data : [], error: null };
+  } catch (err) {
+    return { data: [], error: err };
+  }
+}
+
+/**
+ * Creates a short-lived signed download URL (default 60s) from private bucket `client-spec-pdfs`.
+ */
+export async function createSignedPdfUrl(storagePath, expiresInSec = 60) {
+  const client = getSupabaseClient();
+  if (!client) {
+    return { signedUrl: null, error: new Error('Supabase client unavailable.') };
+  }
+  const cleanPath = String(storagePath || '').trim();
+  if (!cleanPath || cleanPath.includes('..') || cleanPath.startsWith('/')) {
+    return { signedUrl: null, error: new Error('Invalid archive file path.') };
+  }
+  try {
+    const ttl = Math.min(300, Math.max(30, Math.round(Number(expiresInSec) || 60)));
+    const { data, error } = await client.storage
+      .from(PDF_ARCHIVE_BUCKET)
+      .createSignedUrl(cleanPath, ttl);
+
+    if (error) return { signedUrl: null, error };
+    const url = data?.signedUrl || '';
+    if (!url || (!url.startsWith('https://') && !url.startsWith('http://'))) {
+      return { signedUrl: null, error: new Error('Received unsafe or empty signed URL.') };
+    }
+    return { signedUrl: url, error: null };
+  } catch (err) {
+    return { signedUrl: null, error: err };
+  }
+}
