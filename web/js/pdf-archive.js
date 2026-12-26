@@ -61,7 +61,8 @@ export function buildPdfStoragePath({ userId, roomConfigId = null, projectName =
 
 /**
  * Non-blocking archive & notify pipeline executed right after the local PDF download starts.
- * Returns { status: 'archived_emailed' | 'queued', emailedStatus, exportId, storagePath, error }.
+ * Each cloud step (Storage upload, DB insert, Edge Function invoke) runs in its own
+ * independent try/catch block so any network/email failure never blocks local downloads.
  */
 export async function archiveAndNotifyClientPdf({
   pdfBlob,
@@ -74,13 +75,27 @@ export async function archiveAndNotifyClientPdf({
   estimatedSubtotal = 0,
 }) {
   if (!(pdfBlob instanceof Blob) || pdfBlob.size === 0) {
-    return { status: 'queued', emailedStatus: 'queued', exportId: null, storagePath: null, error: new Error('PDF blob missing') };
+    return {
+      status: 'queued',
+      emailStatus: 'queued',
+      step: 'validate',
+      storageOk: false,
+      dbOk: false,
+      emailOk: false,
+      exportId: null,
+      storagePath: null,
+      error: new Error('PDF blob missing'),
+    };
   }
   const client = getSupabaseClient();
   if (!client || !userId || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
     return {
       status: 'queued',
-      emailedStatus: 'queued',
+      emailStatus: 'queued',
+      step: 'precheck',
+      storageOk: false,
+      dbOk: false,
+      emailOk: false,
       exportId: null,
       storagePath: null,
       error: new Error(!userId ? 'Sign in required for cloud archive' : 'Offline or Supabase unavailable'),
@@ -89,11 +104,17 @@ export async function archiveAndNotifyClientPdf({
 
   let storagePath = null;
   let exportId = null;
+  const safeProject = String(projectName || 'LED Wall Spec').trim().slice(0, 140);
+  const safeClient = String(clientName || '').trim().slice(0, 140) || 'Walk-in Client';
+  const totals = {
+    totalCabinets: Math.max(0, Math.round(Number(totalCabinets) || 0)),
+    totalPixels: Math.max(0, Math.round(Number(totalPixels) || 0)),
+    estimatedSubtotal: Math.max(0, Number(Number(estimatedSubtotal || 0).toFixed(2))),
+  };
 
+  // 1. Independent try/catch: Storage upload to private bucket `client-spec-pdfs`
   try {
-    storagePath = buildPdfStoragePath({ userId, roomConfigId, projectName });
-
-    // 1. Upload flattened PDF to private Storage bucket `client-spec-pdfs`
+    storagePath = buildPdfStoragePath({ userId, roomConfigId, projectName: safeProject });
     const { error: uploadError } = await client.storage
       .from(PDF_ARCHIVE_BUCKET)
       .upload(storagePath, pdfBlob, {
@@ -101,57 +122,96 @@ export async function archiveAndNotifyClientPdf({
         cacheControl: '3600',
         upsert: false,
       });
-
     if (uploadError) {
-      return { status: 'queued', emailedStatus: 'queued', exportId: null, storagePath, error: uploadError };
+      return {
+        status: 'queued',
+        emailStatus: 'queued',
+        step: 'storage_upload',
+        storageOk: false,
+        dbOk: false,
+        emailOk: false,
+        exportId: null,
+        storagePath,
+        error: uploadError,
+      };
     }
-
-    // 2. Insert metadata row into `public.client_pdf_exports`
-    const safeProject = String(projectName || 'LED Wall Spec').trim().slice(0, 140);
-    const safeClient = String(clientName || '').trim().slice(0, 140) || 'Walk-in Client';
-    const rowPayload = {
-      user_id: userId,
-      room_config_id: roomConfigId || null,
-      project_name: safeProject,
-      client_name: safeClient,
-      storage_path: storagePath,
-      total_cabinets: Math.max(0, Math.round(Number(totalCabinets) || 0)),
-      total_pixels: Math.max(0, Math.round(Number(totalPixels) || 0)),
-      estimated_subtotal: Math.max(0, Number(Number(estimatedSubtotal || 0).toFixed(2))),
-      emailed_status: 'pending',
+  } catch (err) {
+    return {
+      status: 'queued',
+      emailStatus: 'queued',
+      step: 'storage_upload',
+      storageOk: false,
+      dbOk: false,
+      emailOk: false,
+      exportId: null,
+      storagePath,
+      error: err,
     };
+  }
 
+  // 2. Independent try/catch: Insert metadata row into `public.client_pdf_exports`
+  try {
     const { data: inserted, error: insertError } = await client
       .from(PDF_EXPORTS_TABLE)
-      .insert(rowPayload)
-      .select('id, storage_path, emailed_status')
+      .insert({
+        user_id: userId,
+        room_config_id: roomConfigId || null,
+        storage_path: storagePath,
+        project_name: safeProject,
+        client_name: safeClient,
+        email_status: 'pending',
+      })
+      .select('id')
       .single();
 
-    if (insertError) {
-      return { status: 'queued', emailedStatus: 'queued', exportId: null, storagePath, error: insertError };
+    if (insertError || !inserted?.id) {
+      return {
+        status: 'queued',
+        emailStatus: 'queued',
+        step: 'db_insert',
+        storageOk: true,
+        dbOk: false,
+        emailOk: false,
+        exportId: null,
+        storagePath,
+        error: insertError || new Error('Insert succeeded without returning id'),
+      };
     }
+    exportId = inserted.id;
+  } catch (err) {
+    return {
+      status: 'queued',
+      emailStatus: 'queued',
+      step: 'db_insert',
+      storageOk: true,
+      dbOk: false,
+      emailOk: false,
+      exportId: null,
+      storagePath,
+      error: err,
+    };
+  }
 
-    exportId = inserted?.id || null;
-
-    // 3. Trigger Edge Function `notify-pdf-export`
+  // 3. Independent try/catch: Invoke Edge Function `notify-pdf-export`
+  try {
     const { data: fnData, error: fnError } = await client.functions.invoke(NOTIFY_FUNCTION_NAME, {
       body: {
         exportId,
         storagePath,
         projectName: safeProject,
         clientName: safeClient,
-        totals: {
-          totalCabinets: rowPayload.total_cabinets,
-          totalPixels: rowPayload.total_pixels,
-          estimatedSubtotal: rowPayload.estimated_subtotal,
-        },
+        totals,
       },
     });
 
     if (fnError || fnData?.ok === false) {
       return {
         status: 'queued',
-        emailedStatus: 'queued',
+        emailStatus: fnData?.emailStatus || 'queued',
+        step: 'email_notify',
+        storageOk: true,
+        dbOk: true,
+        emailOk: false,
         exportId,
         storagePath,
         error: fnError || new Error(fnData?.error || 'Email notification failed'),
@@ -160,13 +220,27 @@ export async function archiveAndNotifyClientPdf({
 
     return {
       status: 'archived_emailed',
-      emailedStatus: fnData?.emailedStatus || 'emailed',
+      emailStatus: fnData?.emailStatus || 'emailed',
+      step: 'done',
+      storageOk: true,
+      dbOk: true,
+      emailOk: true,
       exportId,
       storagePath,
       error: null,
     };
   } catch (err) {
-    return { status: 'queued', emailedStatus: 'queued', exportId, storagePath, error: err };
+    return {
+      status: 'queued',
+      emailStatus: 'queued',
+      step: 'email_notify',
+      storageOk: true,
+      dbOk: true,
+      emailOk: false,
+      exportId,
+      storagePath,
+      error: err,
+    };
   }
 }
 
@@ -183,7 +257,7 @@ export async function listArchivedPdfExports(limit = 100) {
     const safeLimit = Math.min(200, Math.max(1, Number(limit) || 100));
     const { data, error } = await client
       .from(PDF_EXPORTS_TABLE)
-      .select('id, user_id, room_config_id, project_name, client_name, storage_path, total_cabinets, total_pixels, estimated_subtotal, emailed_status, created_at')
+      .select('id, user_id, room_config_id, project_name, client_name, storage_path, total_cabinets, total_pixels, estimated_subtotal, email_status, created_at')
       .order('created_at', { ascending: false })
       .limit(safeLimit);
 

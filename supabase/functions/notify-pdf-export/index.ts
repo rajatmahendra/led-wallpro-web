@@ -2,7 +2,7 @@
 // Verifies the caller's JWT, confirms ownership of the client_pdf_exports row & storage path,
 // attaches/links the PDF from private Storage bucket `client-spec-pdfs` using the service role,
 // sends an email notification to info@connectmediasolutions.in via Resend, and updates
-// `public.client_pdf_exports.emailed_status`.
+// `public.client_pdf_exports.email_status`.
 //
 // Required Edge Function secrets (set in Supabase Dashboard -> Edge Functions -> Secrets):
 //   - SUPABASE_URL (auto-injected by Supabase)
@@ -142,9 +142,9 @@ Deno.serve(async (req: Request) => {
   if (!resendApiKey) {
     await adminClient
       .from('client_pdf_exports')
-      .update({ emailed_status: 'queued' })
+      .update({ email_status: 'queued' })
       .eq('id', exportId);
-    return jsonResponse({ ok: false, emailedStatus: 'queued', error: 'RESEND_API_KEY not configured' }, 503);
+    return jsonResponse({ ok: false, emailStatus: 'queued', error: 'RESEND_API_KEY not configured' }, 503);
   }
 
   // 3. Create 24-hour signed link & optionally attach PDF if within 8 MB
@@ -220,22 +220,22 @@ Deno.serve(async (req: Request) => {
       const errText = (await emailResp.text()).slice(0, 240);
       await adminClient
         .from('client_pdf_exports')
-        .update({ emailed_status: 'failed' })
+        .update({ email_status: 'failed' })
         .eq('id', exportId);
-      return jsonResponse({ ok: false, emailedStatus: 'failed', error: `Email provider error: ${errText}` }, 502);
+      return jsonResponse({ ok: false, emailStatus: 'failed', error: `Email provider error: ${errText}` }, 502);
     }
 
     await adminClient
       .from('client_pdf_exports')
-      .update({ emailed_status: 'emailed' })
+      .update({ email_status: 'emailed' })
       .eq('id', exportId);
 
-    return jsonResponse({ ok: true, emailedStatus: 'emailed', attached: attachments.length > 0 });
+    return jsonResponse({ ok: true, emailStatus: 'emailed', attached: attachments.length > 0 });
   } catch (err) {
     await adminClient
       .from('client_pdf_exports')
-      .update({ emailed_status: 'failed' })
+      .update({ email_status: 'failed' })
       .eq('id', exportId);
-    return jsonResponse({ ok: false, emailedStatus: 'failed', error: String(err).slice(0, 200) }, 502);
+    return jsonResponse({ ok: false, emailStatus: 'failed', error: String(err).slice(0, 200) }, 502);
   }
 });

@@ -300,7 +300,7 @@ function syncEntitlementDebugObject() {
     error: d.profileError || d.getUserError || d.getSessionError || null,
     lastEvent: d.lastEvent,
     lastCheckedAt: d.lastCheckedAt,
-    swCache: 'led-wallpro-v15',
+    swCache: 'led-wallpro-v16',
   };
 }
 
@@ -2371,6 +2371,13 @@ function setPdfArchiveStatusBadge(mode, text) {
   }
 }
 
+function formatArchiveFailureBadge(res) {
+  if (res?.step === 'email_notify') return 'PDF downloaded • Archived (email queued)';
+  if (res?.step === 'db_insert') return 'PDF downloaded • Uploaded (log queued)';
+  if (res?.step === 'storage_upload') return 'PDF downloaded • Upload queued';
+  return 'PDF downloaded • Queued';
+}
+
 function runBackgroundPdfArchive({
   pdfBlob,
   roomConfigId = null,
@@ -2381,7 +2388,7 @@ function runBackgroundPdfArchive({
   estimatedSubtotal,
 }) {
   setPdfArchiveStatusBadge('working', 'PDF downloaded • Archiving…');
-  archiveAndNotifyClientPdf({
+  return archiveAndNotifyClientPdf({
     pdfBlob,
     userId: authState.user?.id || null,
     roomConfigId,
@@ -2394,12 +2401,14 @@ function runBackgroundPdfArchive({
     if (res.status === 'archived_emailed') {
       setPdfArchiveStatusBadge('ok', 'PDF downloaded • Archived & emailed');
     } else {
-      console.warn('[PDF Archive] Queued:', res.error?.message || res.error || 'offline');
-      setPdfArchiveStatusBadge('queued', 'PDF downloaded • Queued');
+      console.warn(`[PDF Archive] Step "${res.step}" queued:`, res.error?.message || res.error || 'offline');
+      setPdfArchiveStatusBadge('queued', formatArchiveFailureBadge(res));
     }
+    return res;
   }).catch((err) => {
     console.warn('[PDF Archive] Unexpected error:', err);
     setPdfArchiveStatusBadge('queued', 'PDF downloaded • Queued');
+    return { status: 'queued', step: 'unexpected', error: err };
   });
 }
 
@@ -2479,7 +2488,7 @@ async function loadAndRenderPdfArchive() {
     listEl.innerHTML = `<div class="card-sub">No Client Spec PDF exports archived yet.</div>`;
     return;
   }
-  const emailedCount = data.filter((row) => row.emailed_status === 'emailed' || row.emailed_status === 'sent').length;
+  const emailedCount = data.filter((row) => row.email_status === 'emailed' || row.email_status === 'sent').length;
   if (summaryEl) {
     summaryEl.classList.remove('hidden');
     summaryEl.innerHTML = `<span><strong>${data.length}</strong> archived PDFs</span> • <span><strong>${emailedCount}</strong> emailed</span> • <span>Private bucket: <code>client-spec-pdfs</code></span>`;
@@ -2491,7 +2500,7 @@ async function loadAndRenderPdfArchive() {
     const mp = ((Number(row.total_pixels) || 0) / 1e6).toFixed(2);
     const subInr = Number(row.estimated_subtotal) || 0;
     const subLabel = subInr > 0 ? ` • ${formatMoney(subInr)}` : '';
-    const st = String(row.emailed_status || 'pending').toLowerCase();
+    const st = String(row.email_status || 'pending').toLowerCase();
     const safeSt = ['emailed', 'sent', 'queued', 'pending', 'failed'].includes(st) ? st : 'pending';
     return `
       <div class="archive-row">
@@ -2724,6 +2733,76 @@ async function exportQuotePdf() {
     console.warn('[PDF Export] Falling back to browser print preview:', err);
     setPdfArchiveStatusBadge('queued', 'PDF downloaded • Queued');
     setTimeout(() => window.print(), 80);
+  }
+}
+
+async function archiveAndEmailQuotePdf() {
+  if (!getEnt().isPro) {
+    openUpgradeModal('Archive & Email PDF');
+    return;
+  }
+  if (!authState.user?.id) {
+    showToast('Sign in to archive & email PDFs');
+    openAuthModal('signin');
+    return;
+  }
+  const btn = document.getElementById('exp-archive-email-pdf');
+  const prevLabel = btn?.textContent || '☁️ Archive & Email PDF';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '⏳ Generating & Archiving…';
+  }
+  const r = calculateWall(state.input, state.spares);
+  const q = calculateQuote(r, state.pricing);
+  renderPrintQuote(r, q);
+  showToast('Generating PDF, downloading & archiving…');
+  try {
+    const effBrand = getEffectiveBrand();
+    const logoSrc = effBrand.logoSrc && effBrand.logoSrc.startsWith('data:image/')
+      ? effBrand.logoSrc
+      : await resolveLogoDataUrl();
+    const pdfBlob = await renderFlattenedQuotePdfBlob({
+      report: r,
+      quote: q,
+      effBrand,
+      state,
+      logoSrc,
+      renderSnapshotFn: renderSnapshotDataUrl,
+    });
+    const modeTag = state.pricing.isInternalView ? 'Internal' : 'Client';
+    const pageTag = state.pricing.include3dViews ? '2P' : '1P';
+    const fname = `${safeFilenamePart(state.pricing.quoteRef)}_${modeTag}_${pageTag}_Quote.pdf`;
+    // Always trigger browser download first so the user never loses their file
+    triggerFileDownload(pdfBlob, fname, 'application/pdf');
+    const totalCabinets = r.isMagneticFrame ? r.totalModules : (r.cabinet?.totalCabinets || 0);
+    const totalPixels = (r.totalResW || 0) * (r.totalResH || 0);
+    const res = await runBackgroundPdfArchive({
+      pdfBlob,
+      roomConfigId: state.activeTab === 'studio' ? (state.studio?.room?.lastSavedConfigId || null) : null,
+      projectName: `${state.input.buildName || 'LED Wall'} (${state.pricing.quoteRef})`,
+      clientName: state.pricing.clientName || 'Client Proposal',
+      totalCabinets,
+      totalPixels,
+      estimatedSubtotal: q?.subtotal || q?.grandTotal || 0,
+    });
+    if (res?.status === 'archived_emailed') {
+      showToast(`Downloaded, archived & emailed: ${fname}`);
+    } else if (res?.step === 'email_notify') {
+      showToast(`Downloaded & archived (email queued): ${res.error?.message || 'check Edge Function'}`);
+    } else if (res?.step === 'db_insert') {
+      showToast(`Downloaded & uploaded (log failed): ${res.error?.message || 'check table RLS'}`);
+    } else {
+      showToast(`Downloaded locally (archive queued): ${res?.error?.message || 'network/storage error'}`);
+    }
+  } catch (err) {
+    console.warn('[Archive & Email PDF] Error:', err);
+    setPdfArchiveStatusBadge('queued', 'PDF downloaded • Queued');
+    showToast(`Could not generate PDF: ${err?.message || 'unexpected error'}`);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevLabel;
+    }
   }
 }
 
@@ -3395,6 +3474,7 @@ function init() {
     showToast(e.target.checked ? 'Page 2 (3D Views) enabled for PDF quote' : 'Page 2 (3D Views) turned off');
   });
   document.getElementById('exp-print-pdf')?.addEventListener('click', exportQuotePdf);
+  document.getElementById('exp-archive-email-pdf')?.addEventListener('click', archiveAndEmailQuotePdf);
   document.getElementById('exp-browser-print')?.addEventListener('click', openBrowserPrintPreview);
   document.getElementById('exp-download-html')?.addEventListener('click', exportQuoteHtml);
   document.getElementById('exp-copy-wa')?.addEventListener('click', () => { copyWhatsAppQuote(); closeExportModal(); });

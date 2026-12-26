@@ -36,8 +36,8 @@ create table if not exists public.client_pdf_exports (
   total_cabinets integer not null default 0,
   total_pixels bigint not null default 0,
   estimated_subtotal numeric(14, 2) not null default 0,
-  emailed_status text not null default 'pending'
-    check (emailed_status in ('pending', 'queued', 'emailed', 'failed')),
+  email_status text not null default 'pending'
+    check (email_status in ('pending', 'queued', 'emailed', 'failed')),
   created_at timestamptz not null default now()
 );
 
