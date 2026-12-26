@@ -50,6 +50,12 @@ import {
   LOCKED_CMS_WATERMARK,
   renderFlattenedQuotePdfBlob,
 } from './pdf-export.js';
+import {
+  closeStudioMatrixModal,
+  DEFAULT_STUDIO_STATE,
+  destroyStudioCanvases,
+  renderStudioTab,
+} from './studio-ui.js';
 
 const STORAGE_KEY = 'led_wallpro_pwa_v1';
 
@@ -169,6 +175,7 @@ const DEFAULT_STATE = {
     autoRotate: false,
     forceFallback: false,
   },
+  studio: structuredClone(DEFAULT_STUDIO_STATE),
   diagChecked: {},
   guideChecked: {},
 };
@@ -197,6 +204,14 @@ function loadState() {
       pricing: { ...DEFAULT_STATE.pricing, ...(parsed.pricing || {}) },
       brand: mergedBrand,
       view3d: { ...DEFAULT_STATE.view3d, ...(parsed.view3d || {}) },
+      studio: {
+        ...structuredClone(DEFAULT_STUDIO_STATE),
+        ...(parsed.studio || {}),
+        matrixOpts: { ...DEFAULT_STUDIO_STATE.matrixOpts, ...(parsed.studio?.matrixOpts || {}) },
+        curve: { ...DEFAULT_STUDIO_STATE.curve, ...(parsed.studio?.curve || {}) },
+        room: { ...DEFAULT_STUDIO_STATE.room, ...(parsed.studio?.room || {}) },
+        customCabinets: Array.isArray(parsed.studio?.customCabinets) ? parsed.studio.customCabinets : [],
+      },
       diagChecked: parsed.diagChecked || {},
       guideChecked: parsed.guideChecked || {},
     };
@@ -270,7 +285,7 @@ function syncEntitlementDebugObject() {
     error: d.profileError || d.getUserError || d.getSessionError || null,
     lastEvent: d.lastEvent,
     lastCheckedAt: d.lastCheckedAt,
-    swCache: 'led-wallpro-v11',
+    swCache: 'led-wallpro-v12',
   };
 }
 
@@ -322,12 +337,67 @@ function switchTab(tabId) {
     unmount3D();
     unmount3D = null;
   }
+  if (tabId !== 'studio') {
+    destroyStudioCanvases();
+  }
   state.activeTab = tabId;
   saveState();
   document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${tabId}`));
   document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tabId));
   renderActiveTab();
   window.scrollTo({ top: 0, behavior: 'instant' });
+}
+
+function applyStudioToQuote({ source, matrix, curve, room }) {
+  if (source === 'room' && room) {
+    const equivH = room.heightM;
+    const equivW = Math.max(1, room.totalAreaSqM / Math.max(0.5, equivH));
+    state.input.unit = 'm';
+    state.input.width = Number(equivW.toFixed(2));
+    state.input.height = Number(equivH.toFixed(2));
+    state.input.controllerBrand = room.controllerBrand === 'HUIDU' ? 'HUIDU' : 'NOVASTAR';
+    state.input.env = 'INDOOR';
+    const closestPitch = PIXEL_PITCHES
+      .filter((p) => p.env === 'INDOOR')
+      .sort((a, b) => Math.abs(a.pitchMm - room.wallPitchMm) - Math.abs(b.pitchMm - room.wallPitchMm))[0];
+    if (closestPitch) state.input.pitchId = closestPitch.id;
+    state.input.useCustomModule = false;
+    state.input.buildName = `${room.modeLabel} (${room.widthM}×${room.lengthM}×${room.heightM}m • ${room.totalCabinets} cabs)`;
+    state.spares.manual = true;
+    state.spares.rx = Math.max(2, Math.ceil(room.totalCabinets * 0.05));
+    showToast(`Applied ${room.modeLabel} (${room.totalAreaSqM} m²) to Quote / BOQ!`);
+  } else if (source === 'curve' && curve) {
+    state.input.unit = 'm';
+    state.input.width = Number(curve.actualArcM.toFixed(2));
+    state.input.height = Number(Math.max(1.5, ((matrix?.totalHM || 3.0))).toFixed(2));
+    state.input.env = curve.env === 'OUTDOOR' ? 'OUTDOOR' : 'INDOOR';
+    state.input.controllerBrand = matrix?.controllerRec.ecoLabel === 'Huidu' ? 'HUIDU' : 'NOVASTAR';
+    state.input.useCustomModule = false;
+    state.input.buildName = `Curved ${curve.direction} ${curve.arcLengthM}m @ ${curve.totalAngleDeg}° (${curve.cabinet.sku})`;
+    showToast(`Applied Curved ${curve.direction} (${curve.actualArcM} m arc) to Quote / BOQ!`);
+  } else if (matrix) {
+    state.input.unit = 'ft';
+    state.input.width = Number(matrix.totalWFt.toFixed(2));
+    state.input.height = Number(matrix.totalHFt.toFixed(2));
+    state.input.controllerBrand = matrix.controllerRec.ecoLabel === 'Huidu' ? 'HUIDU' : 'NOVASTAR';
+    state.input.env = matrix.primaryCabinet.env === 'INDOOR' ? 'INDOOR' : 'OUTDOOR';
+    const closestPitch = PIXEL_PITCHES
+      .filter((p) => p.env === state.input.env)
+      .sort((a, b) => Math.abs(a.pitchMm - matrix.pitchMm) - Math.abs(b.pitchMm - matrix.pitchMm))[0];
+    if (closestPitch) state.input.pitchId = closestPitch.id;
+    state.input.useCustomModule = false;
+    state.input.buildName = `${matrix.primaryCabinet.sku} ${matrix.fitMode === 'MIXED' ? 'Mixed' : 'Single'} Matrix`;
+    if (matrix.totalCustomRateInr > 0 && matrix.areaSqFt > 0) {
+      state.pricing.costPerSqFtInr = Math.round(matrix.totalCustomRateInr / matrix.areaSqFt);
+    }
+    if (matrix.spareCabinets > 0) {
+      state.spares.manual = true;
+      state.spares.modules = Math.max(2, matrix.spareModules);
+    }
+    showToast('Applied Studio Matrix specs to Quote / BOQ!');
+  }
+  saveState();
+  switchTab('calc');
 }
 
 function renderActiveTab() {
@@ -338,6 +408,17 @@ function renderActiveTab() {
   if (state.activeTab === 'calc') renderCalcTab(report, quote);
   else if (state.activeTab === 'pixels') renderPixelsTab(report);
   else if (state.activeTab === 'view3d') render3DTab(report);
+  else if (state.activeTab === 'studio') {
+    renderStudioTab({
+      container: document.getElementById('tab-studio'),
+      studio: state.studio,
+      onSave: saveState,
+      onApplyToQuote: applyStudioToQuote,
+      getEffectiveBrand,
+      triggerDownload: triggerFileDownload,
+      showToast,
+    });
+  }
   else if (state.activeTab === 'diagnose') renderDiagnoseTab();
   else if (state.activeTab === 'guide') renderGuideTab();
 }
@@ -2875,6 +2956,10 @@ function init() {
   document.getElementById('exp-copy-wa')?.addEventListener('click', () => { copyWhatsAppQuote(); closeExportModal(); });
   document.getElementById('exp-download-txt')?.addEventListener('click', () => { exportSpecSheetTxt(); closeExportModal(); });
   document.getElementById('exp-download-3d')?.addEventListener('click', () => { export3DSnapshotPng(); closeExportModal(); });
+
+  const studioFsModal = document.getElementById('studio-matrix-modal');
+  document.getElementById('close-studio-fs-modal')?.addEventListener('click', closeStudioMatrixModal);
+  studioFsModal?.addEventListener('click', (e) => { if (e.target === studioFsModal) closeStudioMatrixModal(); });
 
   const modal = document.getElementById('install-modal');
   const openModal = () => modal?.classList.remove('hidden');

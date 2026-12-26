@@ -52,6 +52,7 @@
       <section id="tab-calc" class="tab-panel active" aria-label="Calculator"></section>
       <section id="tab-pixels" class="tab-panel" aria-label="Pixels &amp; Processor"></section>
       <section id="tab-view3d" class="tab-panel" aria-label="3D View"></section>
+      <section id="tab-studio" class="tab-panel" aria-label="Cabinet Matrix, Curve &amp; Room Studio"></section>
       <section id="tab-diagnose" class="tab-panel" aria-label="Diagnostics Checklist"></section>
       <section id="tab-guide" class="tab-panel" aria-label="Installation Guide"></section>
     </main>
@@ -76,6 +77,12 @@
           <span id="nav-3d-lock" class="nav-lock-badge" aria-label="Pro feature">🔒</span>
         </span>
         <span>3D</span>
+      </button>
+      <button class="nav-btn" type="button" data-tab="studio">
+        <span class="nav-pill">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="5" rx="1"/><rect x="13" y="10" width="8" height="11" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/></svg>
+        </span>
+        <span>Studio</span>
       </button>
       <button class="nav-btn" type="button" data-tab="diagnose">
         <span class="nav-pill">
@@ -300,6 +307,28 @@
         <button id="btn-profile-upgrade" class="btn primary hidden" type="button">Upgrade to Pro</button>
         <button id="btn-signout" class="btn danger-outline" type="button">Sign Out</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Full-Screen Cabinet Matrix Modal -->
+  <div id="studio-matrix-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="studio-fs-title">
+    <div class="modal studio-fs-modal">
+      <div class="card-header">
+        <div>
+          <h2 id="studio-fs-title" class="card-title">Full-Screen Cabinet Matrix</h2>
+          <p id="studio-fs-sub" class="card-sub">Zoom, pan &amp; click any cabinet to inspect specs</p>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button id="fs-mx-zoom-out" class="chip" type="button">−</button>
+          <button id="fs-mx-zoom-in" class="chip" type="button">+</button>
+          <button id="fs-mx-fit" class="chip" type="button">Fit</button>
+          <button id="close-studio-fs-modal" class="icon-btn" type="button" aria-label="Close Full-Screen Matrix">✕</button>
+        </div>
+      </div>
+      <div class="studio-fs-canvas-wrap">
+        <canvas id="studio-fs-canvas" class="studio-fs-canvas" aria-label="Full-screen interactive cabinet matrix"></canvas>
+      </div>
+      <div id="studio-fs-inspect" class="studio-inspect-box"></div>
     </div>
   </div>
 
