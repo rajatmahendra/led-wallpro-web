@@ -11,8 +11,16 @@ export const PRO_PRICING = {
   yearly: { id: 'yearly', label: 'Yearly', priceInr: 999, period: '/yr', subtitle: 'Save ₹189 (~2 months free)', badge: 'BEST VALUE' },
 };
 
+export const PRO_MONTHLY_QUOTE_LIMIT = 20;
+
+const CMS_OWNER_EMAILS = new Set([
+  'info@connectmediasolutions.in',
+  'rajat.mahendra4u@gmail.com',
+]);
+
 const PROFILE_COLUMNS = 'plan_tier, subscription_status, expires_at, company_name, company_gst, logo_url';
-const PROFILE_ADMIN_COLUMNS = `${PROFILE_COLUMNS}, role`;
+const PROFILE_ADMIN_COLUMNS = `${PROFILE_COLUMNS}, role, is_admin`;
+const PROFILE_ROLE_ONLY_COLUMNS = `${PROFILE_COLUMNS}, role`;
 const PROFILE_CORE_COLUMNS = 'plan_tier, subscription_status, expires_at';
 
 let supabaseClient = null;
@@ -45,6 +53,8 @@ export const authDiagnostics = {
   isSubscriptionActive: false,
   isPro: false,
   isEnterprise: false,
+  isAdmin: false,
+  hasFullAccess: false,
 };
 
 function maskUserId(id) {
@@ -162,26 +172,52 @@ export function isPaid(profile) {
 }
 
 /**
- * Returns full derived entitlement flags for a profile row.
+ * Determines whether a user/profile has admin/owner privileges.
  */
-export function getEntitlements(profile) {
+export function isAdminUser(profile, user = null) {
+  if (profile?.is_admin === true) return true;
+  const role = String(profile?.role || '').trim().toLowerCase();
+  if (role === 'admin' || role === 'owner') return true;
+  const appRole = String(user?.app_metadata?.role || '').trim().toLowerCase();
+  if (appRole === 'admin' || appRole === 'owner') return true;
+  const email = String(user?.email || '').trim().toLowerCase();
+  if (email && CMS_OWNER_EMAILS.has(email)) return true;
+  return false;
+}
+
+/**
+ * Returns full derived entitlement flags for a profile row (and optional auth user).
+ * - Enterprise (active unexpired) OR Admin (`is_admin === true`, owner/admin role) => unlimited full access
+ * - Pro (active unexpired, non-admin) => limited to 20 quotations / calendar month; no 3D/Studio/Structural 3D
+ */
+export function getEntitlements(profile, user = null) {
   const active = isSubscriptionActive(profile);
   const rawTier = String(profile?.plan_tier || 'free').trim().toLowerCase();
   const tier = active ? rawTier : 'free';
-  const pro = active && ['pro', 'enterprise'].includes(tier);
+  const admin = isAdminUser(profile, user);
+  const enterprise = active && tier === 'enterprise';
+  const fullAccess = enterprise || admin;
+  const pro = fullAccess || (active && tier === 'pro');
   return {
     isSubscriptionActive: active,
     isPro: pro,
     isPaid: pro,
-    isEnterprise: active && tier === 'enterprise',
-    planTier: tier,
+    isEnterprise: enterprise,
+    isAdmin: admin,
+    hasFullAccess: fullAccess,
+    isUnlimited: fullAccess,
+    canAccess3D: fullAccess,
+    canAccessStudio: fullAccess,
+    canAccessStructural3D: fullAccess,
+    monthlyQuoteLimit: fullAccess ? null : (pro ? PRO_MONTHLY_QUOTE_LIMIT : 0),
+    planTier: enterprise ? 'enterprise' : (admin ? 'admin' : tier),
   };
 }
 
-function recordEntitlementDiagnostics(profile) {
+function recordEntitlementDiagnostics(profile, user = null) {
   const nowMs = Date.now();
   const expiryMs = parseSupabaseTimestamp(profile?.expires_at);
-  const ent = getEntitlements(profile);
+  const ent = getEntitlements(profile, user);
   authDiagnostics.rawPlanTier = profile?.plan_tier ?? null;
   authDiagnostics.rawSubscriptionStatus = profile?.subscription_status ?? null;
   authDiagnostics.rawExpiresAt = profile?.expires_at ?? null;
@@ -191,6 +227,8 @@ function recordEntitlementDiagnostics(profile) {
   authDiagnostics.isSubscriptionActive = ent.isSubscriptionActive;
   authDiagnostics.isPro = ent.isPro;
   authDiagnostics.isEnterprise = ent.isEnterprise;
+  authDiagnostics.isAdmin = ent.isAdmin;
+  authDiagnostics.hasFullAccess = ent.hasFullAccess;
   authDiagnostics.lastCheckedAt = new Date(nowMs).toISOString();
 }
 
@@ -297,7 +335,17 @@ export async function fetchUserProfile(userId) {
       .maybeSingle();
 
     let columnFallbackNote = null;
-    if (error && (error.code === '42703' || error.code === 'PGRST204' || /column .* does not exist/i.test(String(error.message || '')))) {
+    const isMissingCol = (err) => Boolean(err && (err.code === '42703' || err.code === 'PGRST204' || /column .* does not exist/i.test(String(err.message || ''))));
+    if (isMissingCol(error)) {
+      const retryRoleOnly = await client
+        .from('profiles')
+        .select(PROFILE_ROLE_ONLY_COLUMNS)
+        .eq('id', userId)
+        .maybeSingle();
+      data = retryRoleOnly.data;
+      error = retryRoleOnly.error;
+    }
+    if (isMissingCol(error)) {
       const retryBrand = await client
         .from('profiles')
         .select(PROFILE_COLUMNS)
@@ -306,7 +354,7 @@ export async function fetchUserProfile(userId) {
       data = retryBrand.data;
       error = retryBrand.error;
     }
-    if (error && (error.code === '42703' || error.code === 'PGRST204' || /column .* does not exist/i.test(String(error.message || '')))) {
+    if (isMissingCol(error)) {
       columnFallbackNote = `Optional branding column missing (${summarizeError(error)}) — retried core columns.`;
       const retry = await client
         .from('profiles')
@@ -347,6 +395,113 @@ export async function fetchUserProfile(userId) {
     recordEntitlementDiagnostics(null);
     console.warn('[LED WallPro Auth] Profile request failed, falling back to Free:', authDiagnostics.profileError);
     return { profile: null, error: err };
+  }
+}
+
+/**
+ * Computes current UTC calendar-month boundaries as ISO strings.
+ */
+function getCurrentUtcMonthBounds(now = new Date()) {
+  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
+  const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 0, 0, 0, 0));
+  return { startIso: start.toISOString(), endIso: end.toISOString() };
+}
+
+/**
+ * Queries monthly quotation usage from Supabase (`get_monthly_quote_usage` RPC) with
+ * automatic fallback to counting `public.client_pdf_exports` rows for the current UTC month
+ * if the migration RPC has not been deployed yet.
+ */
+export async function fetchMonthlyQuoteUsage(userId, entitlements = null) {
+  if (entitlements?.hasFullAccess) {
+    return {
+      used: 0,
+      limit: null,
+      remaining: null,
+      unlimited: true,
+      allowed: true,
+      source: 'entitlement',
+      error: null,
+    };
+  }
+  const client = getSupabaseClient();
+  if (!client || !userId) {
+    return {
+      used: 0,
+      limit: entitlements?.isPro ? PRO_MONTHLY_QUOTE_LIMIT : 0,
+      remaining: entitlements?.isPro ? PRO_MONTHLY_QUOTE_LIMIT : 0,
+      unlimited: false,
+      allowed: Boolean(entitlements?.isPro),
+      source: 'offline',
+      error: null,
+    };
+  }
+
+  // Primary: server-side RPC (authoritative UTC calendar month & admin/enterprise check)
+  try {
+    const { data, error } = await client.rpc('get_monthly_quote_usage');
+    if (!error && data && typeof data === 'object') {
+      const unlimited = Boolean(data.unlimited);
+      const limit = unlimited ? null : Number(data.limit ?? PRO_MONTHLY_QUOTE_LIMIT);
+      const used = Math.max(0, Number(data.used ?? 0));
+      const remaining = unlimited ? null : Math.max(0, Number(data.remaining ?? Math.max(0, (limit || 0) - used)));
+      return {
+        used,
+        limit,
+        remaining,
+        unlimited,
+        allowed: unlimited ? true : Boolean(data.allowed ?? (limit > 0 && used < limit)),
+        source: 'rpc',
+        error: null,
+      };
+    }
+  } catch {
+    // Fall through to direct table count below if RPC is missing or blocked
+  }
+
+  // Fallback: direct count of current UTC month rows in `public.client_pdf_exports`
+  try {
+    const { startIso, endIso } = getCurrentUtcMonthBounds();
+    const { count, error } = await client
+      .from('client_pdf_exports')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', userId)
+      .gte('created_at', startIso)
+      .lt('created_at', endIso);
+
+    if (error) {
+      return {
+        used: 0,
+        limit: entitlements?.isPro ? PRO_MONTHLY_QUOTE_LIMIT : 0,
+        remaining: entitlements?.isPro ? PRO_MONTHLY_QUOTE_LIMIT : 0,
+        unlimited: false,
+        allowed: Boolean(entitlements?.isPro),
+        source: 'count_error',
+        error,
+      };
+    }
+    const used = Math.max(0, Number(count || 0));
+    const limit = entitlements?.isPro ? PRO_MONTHLY_QUOTE_LIMIT : 0;
+    const remaining = Math.max(0, limit - used);
+    return {
+      used,
+      limit,
+      remaining,
+      unlimited: false,
+      allowed: Boolean(entitlements?.isPro && used < limit),
+      source: 'table_count',
+      error: null,
+    };
+  } catch (err) {
+    return {
+      used: 0,
+      limit: entitlements?.isPro ? PRO_MONTHLY_QUOTE_LIMIT : 0,
+      remaining: entitlements?.isPro ? PRO_MONTHLY_QUOTE_LIMIT : 0,
+      unlimited: false,
+      allowed: Boolean(entitlements?.isPro),
+      source: 'exception',
+      error: err,
+    };
   }
 }
 

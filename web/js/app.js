@@ -29,6 +29,7 @@ import { mount3DViewport, renderSnapshotDataUrl } from './viewer3d.js';
 import {
   checkCurrentAuthUser,
   deleteSavedProject,
+  fetchMonthlyQuoteUsage,
   fetchUserProfile,
   formatExpiryDate,
   getAuthDiagnostics,
@@ -36,6 +37,7 @@ import {
   initAuthListener,
   installDefaultRazorpayHook,
   listSavedProjects,
+  PRO_MONTHLY_QUOTE_LIMIT,
   PRO_PRICING,
   refreshAuthSession,
   sanitizeLogoUrl,
@@ -93,10 +95,134 @@ const authState = {
   authMode: 'signin',
   selectedPlan: 'yearly',
   activeTeamPreset: '',
+  monthlyQuota: {
+    used: 0,
+    limit: null,
+    remaining: null,
+    unlimited: false,
+    allowed: true,
+    source: 'init',
+    loaded: false,
+  },
 };
 
 function getEnt() {
-  return getEntitlements(authState.profile);
+  return getEntitlements(authState.profile, authState.user);
+}
+
+function getEffectivePdfState() {
+  const ent = getEnt();
+  return {
+    ...state,
+    pricing: {
+      ...state.pricing,
+      include3dViews: ent.hasFullAccess ? Boolean(state.pricing.include3dViews) : false,
+      includeStructural3d: ent.hasFullAccess ? (state.pricing.includeStructural3d !== false) : false,
+    },
+  };
+}
+
+function renderQuotaMeterHtml() {
+  const ent = getEnt();
+  if (!authState.user?.id || !ent.isPro) return '';
+  if (ent.hasFullAccess) {
+    return `
+      <div class="quota-meter-row">
+        <strong>${ent.isEnterprise ? 'Enterprise' : 'Admin'} • Unlimited Quotations</strong>
+        <span class="badge green">UNLIMITED</span>
+      </div>
+      <div class="quota-meter-sub">Full access to 3D View, Studio, Structural 3D &amp; multi-page PDF exports.</div>
+    `;
+  }
+  const q = authState.monthlyQuota || {};
+  const limit = Number(q.limit || PRO_MONTHLY_QUOTE_LIMIT);
+  const used = Math.max(0, Number(q.used || 0));
+  const remaining = Math.max(0, limit - used);
+  const pct = Math.min(100, Math.round((used / Math.max(1, limit)) * 100));
+  const stateLabel = used >= limit ? 'LIMIT REACHED' : `${remaining} LEFT`;
+  const badgeCls = used >= limit ? 'red' : used >= Math.floor(limit * 0.8) ? 'amber' : 'green';
+  return `
+    <div class="quota-meter-row">
+      <strong>Monthly Quota: <span class="mono">${used} / ${limit}</span> used this month</strong>
+      <span class="badge ${badgeCls}">${stateLabel}</span>
+    </div>
+    <div class="quota-meter-bar" aria-hidden="true"><div class="quota-meter-fill" style="width:${pct}%;"></div></div>
+    <div class="quota-meter-row">
+      <span class="quota-meter-sub">${used >= limit ? 'Monthly Pro cap reached. Resets next calendar month.' : 'Standard watermarked PDF exports • resets on the 1st (UTC).'}</span>
+      <button type="button" class="quota-upgrade-link" data-upgrade-enterprise="1">Upgrade to Enterprise</button>
+    </div>
+  `;
+}
+
+function syncQuotaReadouts() {
+  const ent = getEnt();
+  const q = authState.monthlyQuota || {};
+  const limit = Number(q.limit || PRO_MONTHLY_QUOTE_LIMIT);
+  const used = Math.max(0, Number(q.used || 0));
+  const toneClass = ent.hasFullAccess
+    ? 'unlimited'
+    : (used >= limit ? 'limit' : used >= Math.floor(limit * 0.8) ? 'warn' : '');
+  const html = renderQuotaMeterHtml();
+  const show = Boolean(html);
+
+  ['calc-quota-banner', 'exp-quota-banner'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.className = `quota-meter ${toneClass} ${show ? '' : 'hidden'}`.trim();
+    el.innerHTML = html;
+    el.querySelectorAll('[data-upgrade-enterprise]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        closeExportModal();
+        openUpgradeModal('Unlimited Quotations, 3D View, Studio & Structural 3D');
+      });
+    });
+  });
+}
+
+async function refreshMonthlyQuota() {
+  const ent = getEnt();
+  if (!authState.user?.id || !ent.isPro) {
+    authState.monthlyQuota = {
+      used: 0,
+      limit: 0,
+      remaining: 0,
+      unlimited: false,
+      allowed: false,
+      source: 'unauth_or_free',
+      loaded: true,
+    };
+    syncQuotaReadouts();
+    syncEntitlementDebugObject();
+    return authState.monthlyQuota;
+  }
+  const usage = await fetchMonthlyQuoteUsage(authState.user.id, ent);
+  authState.monthlyQuota = { ...usage, loaded: true };
+  syncQuotaReadouts();
+  syncEntitlementDebugObject();
+  return authState.monthlyQuota;
+}
+
+async function ensureQuoteQuotaAvailable(actionLabel = 'Export PDF Quotation') {
+  const ent = getEnt();
+  if (!ent.isPro) {
+    openUpgradeModal(actionLabel);
+    return false;
+  }
+  if (ent.hasFullAccess) return true;
+  if (!authState.user?.id) {
+    openAuthModal('signin');
+    return false;
+  }
+  const usage = await refreshMonthlyQuota();
+  const limit = Number(usage.limit || PRO_MONTHLY_QUOTE_LIMIT);
+  const used = Math.max(0, Number(usage.used || 0));
+  if (!usage.allowed || used >= limit) {
+    closeExportModal();
+    openUpgradeModal(`Monthly Pro limit reached (${used}/${limit} used this month). Upgrade to Enterprise for unlimited quotations`);
+    showToast(`Monthly Pro limit reached (${limit}/${limit} used). Upgrade to Enterprise.`);
+    return false;
+  }
+  return true;
 }
 
 function getEffectiveBrand() {
@@ -299,6 +425,13 @@ function syncEntitlementDebugObject() {
     isPro: ent.isPro,
     isPaid: ent.isPro,
     isEnterprise: ent.isEnterprise,
+    isAdmin: ent.isAdmin,
+    hasFullAccess: ent.hasFullAccess,
+    canAccess3D: ent.canAccess3D,
+    canAccessStudio: ent.canAccessStudio,
+    canAccessStructural3D: ent.canAccessStructural3D,
+    monthlyQuotaUsed: authState.monthlyQuota?.used ?? 0,
+    monthlyQuotaLimit: ent.monthlyQuoteLimit,
     planTier: ent.planTier,
     profileStatus: d.profileStatus,
     getSessionStatus: d.getSessionStatus,
@@ -306,7 +439,7 @@ function syncEntitlementDebugObject() {
     error: d.profileError || d.getUserError || d.getSessionError || null,
     lastEvent: d.lastEvent,
     lastCheckedAt: d.lastCheckedAt,
-    swCache: 'led-wallpro-v19',
+    swCache: 'led-wallpro-v20',
   };
 }
 
@@ -318,11 +451,13 @@ function syncEntitlementUI() {
   const tierBadge = document.getElementById('auth-tier-badge');
   const exportLock = document.getElementById('export-lock-dot');
   const nav3dLock = document.getElementById('nav-3d-lock');
+  const nav3dBtn = document.querySelector('.nav-btn[data-tab="view3d"]');
+  const navStudioBtn = document.querySelector('.nav-btn[data-tab="studio"]');
 
   if (authBtn && authLabel && tierBadge) {
     authBtn.classList.toggle('signed-in', Boolean(authState.user));
-    authBtn.classList.toggle('is-pro', ent.isPro && !ent.isEnterprise);
-    authBtn.classList.toggle('is-enterprise', ent.isEnterprise);
+    authBtn.classList.toggle('is-pro', ent.isPro && !ent.hasFullAccess);
+    authBtn.classList.toggle('is-enterprise', ent.hasFullAccess);
 
     if (authState.user) {
       const shortUser = (authState.user.email || 'Account').split('@')[0].slice(0, 10);
@@ -330,6 +465,9 @@ function syncEntitlementUI() {
       tierBadge.classList.remove('hidden');
       if (ent.isEnterprise) {
         tierBadge.textContent = 'ENTERPRISE';
+        tierBadge.className = 'tier-pill enterprise';
+      } else if (ent.isAdmin) {
+        tierBadge.textContent = 'ADMIN';
         tierBadge.className = 'tier-pill enterprise';
       } else if (ent.isPro) {
         tierBadge.textContent = 'PRO';
@@ -344,32 +482,46 @@ function syncEntitlementUI() {
     }
   }
 
+  // Strictly hide 3D and Studio tabs for non-Enterprise / non-Admin accounts
+  nav3dBtn?.classList.toggle('hidden', !ent.hasFullAccess);
+  navStudioBtn?.classList.toggle('hidden', !ent.hasFullAccess);
+
   exportLock?.classList.toggle('hidden', ent.isPro);
-  nav3dLock?.classList.toggle('hidden', ent.isPro);
+  nav3dLock?.classList.toggle('hidden', ent.hasFullAccess);
+  document.getElementById('exp-pop-cloud-room')?.classList.toggle('hidden', !ent.hasFullAccess);
+  document.getElementById('exp-3d-toggle-row')?.classList.toggle('hidden', !ent.hasFullAccess);
+  document.getElementById('exp-download-3d')?.classList.toggle('hidden', !ent.hasFullAccess);
+
   const canViewArchive = isArchiveAdmin(authState.user, authState.profile);
   document.getElementById('exp-pop-archive')?.classList.toggle('hidden', !canViewArchive);
   document.getElementById('profile-pdf-archive-section')?.classList.toggle('hidden', !canViewArchive);
   applyHeaderBranding();
+  syncInclude3dUI();
+  syncQuotaReadouts();
   syncExportPopoverContext();
 }
 
-function switchTab(tabId) {
+function switchTab(tabId, { silentRedirect = false } = {}) {
   closeExportPopover();
-  if (tabId === 'view3d' && !getEnt().isPro) {
-    openUpgradeModal('Interactive 3D View');
-    return;
+  const ent = getEnt();
+  let targetTab = tabId || 'calc';
+  if ((targetTab === 'view3d' || targetTab === 'studio') && !ent.hasFullAccess) {
+    if (!silentRedirect) {
+      openUpgradeModal(targetTab === 'studio' ? 'LED Studio (Enterprise / Admin)' : 'Interactive 3D View (Enterprise / Admin)');
+    }
+    targetTab = 'calc';
   }
-  if (tabId !== 'view3d' && unmount3D) {
+  if (targetTab !== 'view3d' && unmount3D) {
     unmount3D();
     unmount3D = null;
   }
-  if (tabId !== 'studio') {
+  if (targetTab !== 'studio') {
     destroyStudioCanvases();
   }
-  state.activeTab = tabId;
+  state.activeTab = targetTab;
   saveState();
-  document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${tabId}`));
-  document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tabId));
+  document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${targetTab}`));
+  document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === targetTab));
   renderActiveTab();
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
@@ -712,16 +864,18 @@ function renderCalcTab(report, quote) {
         </label>
       </div>
 
-      <div class="switch-row">
-        <div>
-          <strong>Include 3D View Angles in PDF Quote (Optional)</strong>
-          <span>Adds Page 2 with Iso Front, Front, Side &amp; Rear SMPS/RX renders</span>
+      ${ent.hasFullAccess ? `
+        <div class="switch-row">
+          <div>
+            <strong>Include 3D View Angles in PDF Quote (Optional)</strong>
+            <span>Adds Page 2 with Iso Front, Front, Side &amp; Rear SMPS/RX renders</span>
+          </div>
+          <label class="toggle">
+            <input id="chk-include-3d" type="checkbox" ${state.pricing.include3dViews ? 'checked' : ''} />
+            <span class="toggle-slider"></span>
+          </label>
         </div>
-        <label class="toggle">
-          <input id="chk-include-3d" type="checkbox" ${state.pricing.include3dViews ? 'checked' : ''} />
-          <span class="toggle-slider"></span>
-        </label>
-      </div>
+      ` : ''}
 
       <div class="field">
         <label>Quote Structure (${esc(report.primaryMetal.shortName)} • Price Unchanged)</label>
@@ -756,8 +910,10 @@ function renderCalcTab(report, quote) {
 
       <div id="quote-live-summary">${buildQuoteSummaryHtml(report, quote)}</div>
 
+      <div id="calc-quota-banner" class="quota-meter ${ent.isPro && authState.user?.id ? '' : 'hidden'}" role="status" aria-live="polite">${renderQuotaMeterHtml()}</div>
+
       <div class="btn-row">
-        <button id="btn-print-quote" class="btn primary" type="button">${ent.isPro ? '🖨️' : '🔒'} ${state.pricing.include3dViews ? 'Export 2-Page PDF (w/ 3D)' : 'Export 1-Page PDF'}</button>
+        <button id="btn-print-quote" class="btn primary" type="button">${ent.isPro ? '🖨️' : '🔒'} ${ent.hasFullAccess && state.pricing.include3dViews ? 'Export 2-Page PDF (w/ 3D)' : 'Export PDF'}</button>
         <button id="btn-download-quote" class="btn" type="button">${ent.isPro ? '⬇️' : '🔒'} Download Quote</button>
         <button id="btn-save-project" class="btn" type="button">${ent.isPro ? '💾' : '🔒'} Save Project</button>
         <button id="btn-whatsapp" class="btn success" type="button">${ent.isPro ? '📋' : '🔒'} WhatsApp</button>
@@ -864,9 +1020,11 @@ function buildCalcOutputsHtml(r) {
     <div class="quick-export-bar" role="region" aria-label="Quick Export Actions">
       <button id="btn-quick-export" class="btn primary" type="button">${getEnt().isPro ? '⬇️' : '🔒'} Export Quote &amp; PDF</button>
       <button id="btn-quick-save" class="chip" type="button">${getEnt().isPro ? '💾 Save' : '🔒 Save'}</button>
-      <button id="btn-quick-toggle-3d" class="chip ${state.pricing.include3dViews ? 'active' : ''}" type="button" title="Toggle Page 2 multi-angle 3D preview inside PDF quote">
-        ${state.pricing.include3dViews ? '✓ Page 2: 3D ON' : '+ Page 2: 3D OFF'}
-      </button>
+      ${getEnt().hasFullAccess ? `
+        <button id="btn-quick-toggle-3d" class="chip ${state.pricing.include3dViews ? 'active' : ''}" type="button" title="Toggle Page 2 multi-angle 3D preview inside PDF quote">
+          ${state.pricing.include3dViews ? '✓ Page 2: 3D ON' : '+ Page 2: 3D OFF'}
+        </button>
+      ` : ''}
       <button id="btn-quick-jump-quote" class="chip" type="button">Quote ↓</button>
     </div>
 
@@ -906,7 +1064,7 @@ function buildCalcOutputsHtml(r) {
       </div>
     </div>
 
-    ${buildStructuralLoadCardHtml(r)}
+    ${getEnt().hasFullAccess ? buildStructuralLoadCardHtml(r) : ''}
 
     ${buildProjectSolutionHtml(r)}
 
@@ -1262,8 +1420,8 @@ function bindDynamicOutputEvents() {
   document.getElementById('btn-quick-export')?.addEventListener('click', openExportModal);
   document.getElementById('btn-quick-save')?.addEventListener('click', handleSaveCurrentProject);
   document.getElementById('btn-quick-toggle-3d')?.addEventListener('click', () => {
-    if (!getEnt().isPro) {
-      openUpgradeModal('3D Views in PDF Quote');
+    if (!getEnt().hasFullAccess) {
+      openUpgradeModal('3D Views in PDF Quote (Enterprise / Admin)');
       return;
     }
     state.pricing.include3dViews = !state.pricing.include3dViews;
@@ -1309,13 +1467,13 @@ function bindDynamicOutputEvents() {
     });
   });
 
-  // Mount interactive 3D / CAD structural drawing viewer
+  // Mount interactive 3D / CAD structural drawing viewer (Enterprise / Admin only)
   const structCanvas = document.getElementById('struct-3d-canvas');
   if (window.__activeStructViewer) {
     try { window.__activeStructViewer.destroy(); } catch {}
     window.__activeStructViewer = null;
   }
-  if (structCanvas) {
+  if (structCanvas && getEnt().hasFullAccess) {
     const structReport = calculateWall(state.input, state.spares);
     const viewer = mountStructural3DViewer(structCanvas, structReport, {
       preset: 'ISO',
@@ -1466,9 +1624,9 @@ function bindCalcEvents() {
   bindChk('chk-monsoon', (v) => { state.input.isMonsoon = v; }, false);
   bindChk('chk-internal', (v) => { state.pricing.isInternalView = v; });
   document.getElementById('chk-include-3d')?.addEventListener('change', (e) => {
-    if (!getEnt().isPro) {
+    if (!getEnt().hasFullAccess) {
       e.target.checked = false;
-      openUpgradeModal('3D Views in PDF Quote');
+      openUpgradeModal('3D Views in PDF Quote (Enterprise / Admin)');
       return;
     }
     state.pricing.include3dViews = e.target.checked;
@@ -2333,8 +2491,8 @@ function renderPrintQuote(r, q) {
     </div>
     ${wmOverlayHtml}
     </div>
-    ${state.pricing.include3dViews ? buildPrint3DPageHtml(r, brandName, logoSrc, gstLine, wmOverlayHtml, lockedAttributionHtml) : ''}
-    ${state.pricing.includeStructural3d !== false ? buildPrintStructuralAppendixHtml(r, brandName, logoSrc, wmOverlayHtml, lockedAttributionHtml) : ''}
+    ${getEnt().hasFullAccess && state.pricing.include3dViews ? buildPrint3DPageHtml(r, brandName, logoSrc, gstLine, wmOverlayHtml, lockedAttributionHtml) : ''}
+    ${getEnt().hasFullAccess && state.pricing.includeStructural3d !== false ? buildPrintStructuralAppendixHtml(r, brandName, logoSrc, wmOverlayHtml, lockedAttributionHtml) : ''}
   `;
 }
 
@@ -2520,10 +2678,13 @@ function copyWhatsAppQuote() {
 }
 
 function syncInclude3dUI() {
-  const on = Boolean(state.pricing.include3dViews);
-  const isProUser = getEnt().isPro;
-  const lockIcon = isProUser ? '🖨️' : '🔒';
-  const pdfLabel = on ? 'Export 2-Page PDF (w/ 3D)' : 'Export 1-Page PDF';
+  const ent = getEnt();
+  const full = ent.hasFullAccess;
+  const on = full && Boolean(state.pricing.include3dViews);
+  const lockIcon = ent.isPro ? '🖨️' : '🔒';
+  const pdfLabel = full
+    ? (on ? 'Export 2-Page PDF (w/ 3D)' : 'Export 1-Page PDF')
+    : 'Export PDF';
 
   const calcChk = document.getElementById('chk-include-3d');
   if (calcChk) calcChk.checked = on;
@@ -2531,11 +2692,15 @@ function syncInclude3dUI() {
   const modalChk = document.getElementById('exp-chk-include-3d');
   if (modalChk) modalChk.checked = on;
 
+  document.getElementById('exp-3d-toggle-row')?.classList.toggle('hidden', !full);
+  document.getElementById('exp-download-3d')?.classList.toggle('hidden', !full);
+
   const tab3dChk = document.getElementById('chk-3d-include-pdf');
   if (tab3dChk) tab3dChk.checked = on;
 
   const quickBtn = document.getElementById('btn-quick-toggle-3d');
   if (quickBtn) {
+    quickBtn.classList.toggle('hidden', !full);
     quickBtn.classList.toggle('active', on);
     quickBtn.textContent = on ? '✓ Page 2: 3D ON' : '+ Page 2: 3D OFF';
   }
@@ -2545,14 +2710,14 @@ function syncInclude3dUI() {
 
   const modalPrintBtn = document.getElementById('exp-print-pdf');
   if (modalPrintBtn) {
-    modalPrintBtn.textContent = on
-      ? '📄 Download 2-Page PDF (w/ 3D & Watermark)'
-      : '📄 Download 1-Page PDF (Watermarked)';
+    modalPrintBtn.textContent = full
+      ? (on ? '📄 Download 2-Page PDF (w/ 3D & Watermark)' : '📄 Download 1-Page PDF (Watermarked)')
+      : '📄 Download PDF (Watermarked)';
   }
 
   const tab3dPrintBtn = document.getElementById('btn-3d-export-pdf');
   if (tab3dPrintBtn) {
-    tab3dPrintBtn.textContent = on ? '📄 Export 2-Page PDF (w/ 3D)' : '📄 Export PDF Quote';
+    tab3dPrintBtn.textContent = full && on ? '📄 Export 2-Page PDF (w/ 3D)' : '📄 Export PDF Quote';
   }
 }
 
@@ -2589,13 +2754,16 @@ function syncExportPopoverContext() {
     ctxEl.textContent = `Active: ${getActiveContextLabel()}`;
   }
   if (pdfSub) {
-    const isPro = getEnt().isPro;
-    if (!isPro) {
+    const ent = getEnt();
+    if (!ent.isPro) {
       pdfSub.textContent = 'Pro • Watermarked spec & quote PDF';
-    } else if (state.activeTab === 'studio') {
+    } else if (ent.hasFullAccess && state.activeTab === 'studio') {
       pdfSub.textContent = 'Print Studio matrix, curve & room spec';
+    } else if (ent.hasFullAccess) {
+      pdfSub.textContent = 'Flattened watermarked 2-Page PDF (w/ 3D)';
     } else {
-      pdfSub.textContent = 'Flattened watermarked quote & spec PDF';
+      const used = Number(authState.monthlyQuota?.used || 0);
+      pdfSub.textContent = `Standard PDF (${used}/${PRO_MONTHLY_QUOTE_LIMIT} used this month)`;
     }
   }
   if (cloudSub) {
@@ -2683,6 +2851,10 @@ function runBackgroundPdfArchive({
   }).then((res) => {
     if (res.status === 'archived_emailed') {
       setPdfArchiveStatusBadge('ok', 'PDF downloaded • Archived & emailed');
+      refreshMonthlyQuota().catch(() => {});
+    } else if (res.step === 'email_notify') {
+      setPdfArchiveStatusBadge('queued', formatArchiveFailureBadge(res));
+      refreshMonthlyQuota().catch(() => {});
     } else {
       console.warn(`[PDF Archive] Step "${res.step}" queued:`, res.error?.message || res.error || 'offline');
       setPdfArchiveStatusBadge('queued', formatArchiveFailureBadge(res));
@@ -2697,11 +2869,17 @@ function runBackgroundPdfArchive({
 
 async function handleExportPopPdf() {
   closeExportPopover();
-  if (!getEnt().isPro) {
+  const ent = getEnt();
+  if (!ent.isPro) {
     openUpgradeModal('Client Spec PDF / Print');
     return;
   }
   if (state.activeTab === 'studio') {
+    if (!ent.hasFullAccess) {
+      switchTab('calc', { silentRedirect: true });
+      openUpgradeModal('LED Studio PDF (Enterprise / Admin)');
+      return;
+    }
     const snap = computeStudioSnapshot(state.studio);
     const sheet = document.getElementById('print-quote-sheet');
     if (sheet) {
@@ -2860,6 +3038,10 @@ function handleExportPopCsv() {
 
 async function handleExportPopCloudRoom() {
   closeExportPopover();
+  if (!getEnt().hasFullAccess) {
+    openUpgradeModal('Studio Cloud Room Configs (Enterprise / Admin)');
+    return;
+  }
   if (!authState.user?.id) {
     showToast('Sign in to save Room Config to cloud');
     openAuthModal('signin');
@@ -2968,7 +3150,9 @@ function openExportModal() {
       : 'Margins hidden • safe to share';
   }
   syncInclude3dUI();
+  syncQuotaReadouts();
   modal.classList.remove('hidden');
+  refreshMonthlyQuota().catch(() => {});
 }
 
 function closeExportModal() {
@@ -2976,13 +3160,12 @@ function closeExportModal() {
 }
 
 async function exportQuotePdf() {
-  if (!getEnt().isPro) {
-    openUpgradeModal('Export Quote & PDF');
-    return;
-  }
+  const canProceed = await ensureQuoteQuotaAvailable('Export Quote & PDF');
+  if (!canProceed) return;
   closeExportModal();
   const r = calculateWall(state.input, state.spares);
   const q = calculateQuote(r, state.pricing);
+  const effState = getEffectivePdfState();
   renderPrintQuote(r, q);
   showToast('Generating watermarked flattened PDF…');
   try {
@@ -2994,13 +3177,13 @@ async function exportQuotePdf() {
       report: r,
       quote: q,
       effBrand,
-      state,
+      state: effState,
       logoSrc,
-      renderSnapshotFn: renderSnapshotDataUrl,
-      renderStructuralSnapshotFn: renderStructuralSnapshotDataUrl,
+      renderSnapshotFn: effState.pricing.include3dViews ? renderSnapshotDataUrl : null,
+      renderStructuralSnapshotFn: effState.pricing.includeStructural3d ? renderStructuralSnapshotDataUrl : null,
     });
     const modeTag = state.pricing.isInternalView ? 'Internal' : 'Client';
-    const pageCount = 1 + (state.pricing.include3dViews ? 1 : 0) + (state.pricing.includeStructural3d !== false ? 1 : 0);
+    const pageCount = 1 + (effState.pricing.include3dViews ? 1 : 0) + (effState.pricing.includeStructural3d ? 1 : 0);
     const pageTag = `${pageCount}P`;
     const fname = `${safeFilenamePart(state.pricing.quoteRef)}_${modeTag}_${pageTag}_Quote.pdf`;
     triggerFileDownload(pdfBlob, fname, 'application/pdf');
@@ -3024,10 +3207,8 @@ async function exportQuotePdf() {
 }
 
 async function archiveAndEmailQuotePdf() {
-  if (!getEnt().isPro) {
-    openUpgradeModal('Archive & Email PDF');
-    return;
-  }
+  const canProceed = await ensureQuoteQuotaAvailable('Archive & Email PDF');
+  if (!canProceed) return;
   if (!authState.user?.id) {
     showToast('Sign in to archive & email PDFs');
     openAuthModal('signin');
@@ -3041,6 +3222,7 @@ async function archiveAndEmailQuotePdf() {
   }
   const r = calculateWall(state.input, state.spares);
   const q = calculateQuote(r, state.pricing);
+  const effState = getEffectivePdfState();
   renderPrintQuote(r, q);
   showToast('Generating PDF, downloading & archiving…');
   try {
@@ -3052,13 +3234,13 @@ async function archiveAndEmailQuotePdf() {
       report: r,
       quote: q,
       effBrand,
-      state,
+      state: effState,
       logoSrc,
-      renderSnapshotFn: renderSnapshotDataUrl,
-      renderStructuralSnapshotFn: renderStructuralSnapshotDataUrl,
+      renderSnapshotFn: effState.pricing.include3dViews ? renderSnapshotDataUrl : null,
+      renderStructuralSnapshotFn: effState.pricing.includeStructural3d ? renderStructuralSnapshotDataUrl : null,
     });
     const modeTag = state.pricing.isInternalView ? 'Internal' : 'Client';
-    const pageCount = 1 + (state.pricing.include3dViews ? 1 : 0) + (state.pricing.includeStructural3d !== false ? 1 : 0);
+    const pageCount = 1 + (effState.pricing.include3dViews ? 1 : 0) + (effState.pricing.includeStructural3d ? 1 : 0);
     const pageTag = `${pageCount}P`;
     const fname = `${safeFilenamePart(state.pricing.quoteRef)}_${modeTag}_${pageTag}_Quote.pdf`;
     // Always trigger browser download first so the user never loses their file
@@ -3095,11 +3277,9 @@ async function archiveAndEmailQuotePdf() {
   }
 }
 
-function openBrowserPrintPreview() {
-  if (!getEnt().isPro) {
-    openUpgradeModal('Export Quote & PDF');
-    return;
-  }
+async function openBrowserPrintPreview() {
+  const canProceed = await ensureQuoteQuotaAvailable('Export Quote & PDF');
+  if (!canProceed) return;
   closeExportModal();
   const r = calculateWall(state.input, state.spares);
   renderPrintQuote(r, calculateQuote(r, state.pricing));
@@ -3107,10 +3287,8 @@ function openBrowserPrintPreview() {
 }
 
 async function exportQuoteHtml() {
-  if (!getEnt().isPro) {
-    openUpgradeModal('White-Label Quote Export');
-    return;
-  }
+  const canProceed = await ensureQuoteQuotaAvailable('White-Label Quote Export');
+  if (!canProceed) return;
   const r = calculateWall(state.input, state.spares);
   const q = calculateQuote(r, state.pricing);
   renderPrintQuote(r, q);
@@ -3204,8 +3382,8 @@ function exportSpecSheetTxt() {
 }
 
 function export3DSnapshotPng() {
-  if (!getEnt().isPro) {
-    openUpgradeModal('3D Wall Image Export');
+  if (!getEnt().hasFullAccess) {
+    openUpgradeModal('3D Wall Image Export (Enterprise / Admin)');
     return;
   }
   const r = calculateWall(state.input, state.spares);
@@ -3273,9 +3451,17 @@ function selectUpgradePlan(plan) {
 }
 
 function openUpgradeModal(featureName = 'Pro features') {
+  const ent = getEnt();
+  const titleEl = document.getElementById('upgrade-modal-title');
   const sub = document.getElementById('upgrade-feature-sub');
+  const isEntPrompt = ent.isPro || /enterprise|unlimited|studio|structural|monthly pro limit/i.test(String(featureName));
+  if (titleEl) {
+    titleEl.textContent = isEntPrompt ? 'Upgrade to Enterprise (Unlimited)' : 'Upgrade to Pro';
+  }
   if (sub) {
-    sub.textContent = `${featureName} requires Pro (₹99/mo or ₹999/yr).`;
+    sub.textContent = isEntPrompt
+      ? `${featureName} — Enterprise unlocks unlimited quotations, 3D View, Studio, Structural 3D & 2-Page PDF (w/ 3D).`
+      : `${featureName} requires Pro (₹99/mo or ₹999/yr, 20 quotes/mo) or Enterprise (Unlimited).`;
   }
   const signInBtn = document.getElementById('btn-upgrade-signin');
   if (signInBtn) {
@@ -3417,33 +3603,40 @@ function renderProfileModalContents() {
   if (emailSub) emailSub.textContent = authState.user.email || 'Signed in';
 
   const statusText = authState.profile?.subscription_status || 'inactive';
-  const tierLabel = ent.isEnterprise ? 'ENTERPRISE' : ent.isPro ? 'PRO' : (authState.profile?.plan_tier || 'free').toUpperCase();
+  const tierLabel = ent.isEnterprise ? 'ENTERPRISE' : ent.isAdmin ? 'ADMIN' : ent.isPro ? 'PRO' : (authState.profile?.plan_tier || 'free').toUpperCase();
   const expiryText = formatExpiryDate(authState.profile?.expires_at);
+  const quotaLine = ent.hasFullAccess
+    ? 'Quotations: Unlimited'
+    : (ent.isPro ? `Quotations: ${Number(authState.monthlyQuota?.used || 0)} / ${PRO_MONTHLY_QUOTE_LIMIT} used this month` : 'Quotations: Upgrade to Pro');
 
   if (planCard) {
     const diag = getAuthDiagnostics();
     const diagErr = diag.profileError || diag.getUserError || diag.getSessionError || '';
-    planCard.className = `plan-status-box ${ent.isEnterprise ? 'enterprise' : ent.isPro ? 'pro' : ''}`;
+    planCard.className = `plan-status-box ${ent.hasFullAccess ? 'enterprise' : ent.isPro ? 'pro' : ''}`;
     planCard.innerHTML = `
       <div style="min-width:0;flex:1;">
         <div style="display:flex;align-items:center;gap:8px;">
           <strong>${esc(tierLabel)} Plan</strong>
-          <span class="badge ${ent.isEnterprise ? 'amber' : ent.isPro ? 'green' : ''}">${esc(statusText.toUpperCase())}</span>
+          <span class="badge ${ent.hasFullAccess ? 'amber' : ent.isPro ? 'green' : ''}">${esc(ent.isAdmin ? 'ADMIN' : statusText.toUpperCase())}</span>
         </div>
         <div class="card-sub" style="margin-top:3px;">Expires: <span class="mono">${esc(expiryText)}</span></div>
-        <div class="mono" style="font-size:10px;color:var(--text-muted);margin-top:4px;word-break:break-all;">id=${esc(authState.user.id)} • tier=${esc(authState.profile?.plan_tier ?? 'null')} • status=${esc(authState.profile?.subscription_status ?? 'null')}</div>
+        <div class="card-sub" style="margin-top:2px;"><strong>${esc(quotaLine)}</strong></div>
+        <div class="mono" style="font-size:10px;color:var(--text-muted);margin-top:4px;word-break:break-all;">id=${esc(authState.user.id)} • tier=${esc(authState.profile?.plan_tier ?? 'null')} • status=${esc(authState.profile?.subscription_status ?? 'null')} • admin=${ent.isAdmin}</div>
         ${diagErr ? `<div style="font-size:10px;color:var(--red);margin-top:2px;word-break:break-word;">err: ${esc(diagErr)}</div>` : ''}
       </div>
-      <span class="badge ${ent.isPro ? 'green' : 'amber'}">${ent.isPro ? 'UNLOCKED' : 'FREE'}</span>
+      <span class="badge ${ent.isPro ? 'green' : 'amber'}">${ent.hasFullAccess ? 'UNLIMITED' : ent.isPro ? 'PRO' : 'FREE'}</span>
     `;
   }
 
   if (brandBadge) {
-    brandBadge.textContent = ent.isEnterprise ? 'ENTERPRISE' : 'PRO';
-    brandBadge.className = `badge ${ent.isEnterprise ? 'amber' : ent.isPro ? 'green' : ''}`;
+    brandBadge.textContent = ent.isEnterprise ? 'ENTERPRISE' : ent.isAdmin ? 'ADMIN' : 'PRO';
+    brandBadge.className = `badge ${ent.hasFullAccess ? 'amber' : ent.isPro ? 'green' : ''}`;
   }
   brandLocked?.classList.toggle('hidden', ent.isPro);
-  upgradeBtn?.classList.toggle('hidden', ent.isPro);
+  if (upgradeBtn) {
+    upgradeBtn.classList.toggle('hidden', ent.hasFullAccess);
+    upgradeBtn.textContent = ent.isPro ? 'Upgrade to Enterprise (Unlimited)' : 'Upgrade to Pro';
+  }
 
   const disableInputs = !ent.isPro;
   if (nameInp) { nameInp.value = authState.profile?.company_name || ''; nameInp.disabled = disableInputs; }
@@ -3478,10 +3671,11 @@ async function openProfileModal() {
   renderProfileModalContents();
 
   if (getEnt().isPro && authState.user) {
+    await refreshMonthlyQuota();
     const { projects } = await listSavedProjects(authState.user.id);
     if (seq !== sessionReqSeq) return;
     authState.savedProjects = projects;
-    renderSavedProjectsList();
+    renderProfileModalContents();
   }
 }
 
@@ -3490,10 +3684,8 @@ function closeProfileModal() {
 }
 
 async function handleSaveCurrentProject() {
-  if (!getEnt().isPro) {
-    openUpgradeModal('Save Project to Cloud');
-    return;
-  }
+  const canProceed = await ensureQuoteQuotaAvailable('Save Project to Cloud');
+  if (!canProceed) return;
   if (!authState.user) {
     openAuthModal('signin');
     return;
@@ -3524,10 +3716,11 @@ async function handleSessionChange(session) {
     authState.profile = null;
     authState.savedProjects = [];
     authState.activeTeamPreset = '';
+    authState.monthlyQuota = { used: 0, limit: 0, remaining: 0, unlimited: false, allowed: false, source: 'signed_out', loaded: true };
     syncEntitlementUI();
     renderAuthDiagnostics();
-    if (state.activeTab === 'view3d') {
-      switchTab('calc');
+    if (state.activeTab === 'view3d' || state.activeTab === 'studio') {
+      switchTab('calc', { silentRedirect: true });
       return;
     }
     renderActiveTab();
@@ -3544,6 +3737,9 @@ async function handleSessionChange(session) {
   authState.profile = profile;
 
   const ent = getEnt();
+  await refreshMonthlyQuota();
+  if (seq !== sessionReqSeq) return;
+
   syncEntitlementUI();
   if (!document.getElementById('profile-modal')?.classList.contains('hidden')) {
     renderProfileModalContents();
@@ -3551,8 +3747,8 @@ async function handleSessionChange(session) {
     renderAuthDiagnostics();
   }
 
-  if (!ent.isPro && state.activeTab === 'view3d') {
-    switchTab('calc');
+  if (!ent.hasFullAccess && (state.activeTab === 'view3d' || state.activeTab === 'studio')) {
+    switchTab('calc', { silentRedirect: true });
     return;
   }
   renderActiveTab();
@@ -3750,9 +3946,9 @@ function init() {
   document.getElementById('done-export-modal')?.addEventListener('click', closeExportModal);
   exportModal?.addEventListener('click', (e) => { if (e.target === exportModal) closeExportModal(); });
   document.getElementById('exp-chk-include-3d')?.addEventListener('change', (e) => {
-    if (!getEnt().isPro) {
+    if (!getEnt().hasFullAccess) {
       e.target.checked = false;
-      openUpgradeModal('3D Views in PDF Quote');
+      openUpgradeModal('3D Views in PDF Quote (Enterprise / Admin)');
       return;
     }
     state.pricing.include3dViews = e.target.checked;
@@ -3806,9 +4002,11 @@ function init() {
     });
   }
 
-  // Always start safely on Calc if 3D tab was cached while logged out / Free
-  const initialTab = state.activeTab === 'view3d' && !getEnt().isPro ? 'calc' : (state.activeTab || 'calc');
-  switchTab(initialTab);
+  // Always start safely on Calc if 3D/Studio tab was cached without Enterprise/Admin access
+  const initialTab = (state.activeTab === 'view3d' || state.activeTab === 'studio') && !getEnt().hasFullAccess
+    ? 'calc'
+    : (state.activeTab || 'calc');
+  switchTab(initialTab, { silentRedirect: true });
 
   // Restore session & subscribe to Supabase auth changes (async, non-blocking)
   initAuthListener(handleSessionChange);

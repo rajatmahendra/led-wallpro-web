@@ -1,4 +1,4 @@
-const CACHE_NAME = 'led-wallpro-v19';
+const CACHE_NAME = 'led-wallpro-v20';
 const CORE_ASSETS = [
   './',
   './index.html',

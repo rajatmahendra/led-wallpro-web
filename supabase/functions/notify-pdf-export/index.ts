@@ -23,6 +23,40 @@ const CORS_HEADERS = {
 
 const ARCHIVE_BUCKET = 'client-spec-pdfs';
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024; // 8 MB safe email attachment limit
+const PRO_MONTHLY_QUOTE_LIMIT = 20;
+const CMS_OWNER_EMAILS = new Set([
+  'info@connectmediasolutions.in',
+  'rajat.mahendra4u@gmail.com',
+]);
+
+function getUtcMonthBounds(now = new Date()): { startIso: string; endIso: string } {
+  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
+  const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 0, 0, 0, 0));
+  return { startIso: start.toISOString(), endIso: end.toISOString() };
+}
+
+function evaluateProfileAccess(
+  profile: {
+    plan_tier?: string | null;
+    subscription_status?: string | null;
+    expires_at?: string | null;
+    role?: string | null;
+    is_admin?: boolean | null;
+  } | null,
+  callerEmail?: string | null,
+) {
+  const tier = String(profile?.plan_tier || 'free').trim().toLowerCase();
+  const status = String(profile?.subscription_status || 'inactive').trim().toLowerCase();
+  const role = String(profile?.role || '').trim().toLowerCase();
+  const email = String(callerEmail || '').trim().toLowerCase();
+  const expiresMs = profile?.expires_at ? new Date(profile.expires_at).getTime() : NaN;
+  const isSubActive = status === 'active' && Number.isFinite(expiresMs) && expiresMs > Date.now();
+  const isAdmin = profile?.is_admin === true || role === 'admin' || role === 'owner' || CMS_OWNER_EMAILS.has(email);
+  const isEnterprise = isSubActive && tier === 'enterprise';
+  const isUnlimited = isAdmin || isEnterprise;
+  const isProActive = isSubActive && (tier === 'pro' || tier === 'enterprise');
+  return { isAdmin, isEnterprise, isUnlimited, isProActive, tier };
+}
 
 function jsonResponse(body: Record<string, unknown>, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -124,6 +158,70 @@ Deno.serve(async (req: Request) => {
 
   // 2. Service-role client — only used after caller JWT & path prefix verification
   const adminClient = createClient(supabaseUrl, serviceRoleKey);
+
+  // Confirm caller plan & server-side monthly quotation quota
+  const { data: profileRow } = await adminClient
+    .from('profiles')
+    .select('plan_tier, subscription_status, expires_at, role, is_admin')
+    .eq('id', caller.id)
+    .maybeSingle();
+
+  const access = evaluateProfileAccess(profileRow, caller.email);
+  if (!access.isUnlimited && !access.isProActive) {
+    return jsonResponse(
+      { ok: false, code: 'PLAN_REQUIRED', error: 'Active Pro or Enterprise plan required to export quotations.' },
+      403,
+    );
+  }
+
+  let quotaMeta: { used: number; limit: number | null; remaining: number | null; unlimited: boolean } = {
+    used: 0,
+    limit: null,
+    remaining: null,
+    unlimited: access.isUnlimited,
+  };
+
+  if (!access.isUnlimited) {
+    const { startIso, endIso } = getUtcMonthBounds();
+    const { data: monthRows, error: countErr } = await adminClient
+      .from('client_pdf_exports')
+      .select('id, created_at')
+      .eq('user_id', caller.id)
+      .gte('created_at', startIso)
+      .lt('created_at', endIso)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true });
+
+    if (countErr) {
+      return jsonResponse({ ok: false, error: 'Could not verify monthly quotation quota' }, 500);
+    }
+
+    const rows = Array.isArray(monthRows) ? monthRows : [];
+    const used = rows.length;
+    const targetRank = rows.findIndex((row) => row.id === exportId);
+    const overLimit = (targetRank >= PRO_MONTHLY_QUOTE_LIMIT) || (targetRank === -1 && used >= PRO_MONTHLY_QUOTE_LIMIT);
+
+    quotaMeta = {
+      used,
+      limit: PRO_MONTHLY_QUOTE_LIMIT,
+      remaining: Math.max(0, PRO_MONTHLY_QUOTE_LIMIT - used),
+      unlimited: false,
+    };
+
+    if (overLimit) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'QUOTA_EXCEEDED',
+          used,
+          limit: PRO_MONTHLY_QUOTE_LIMIT,
+          remaining: 0,
+          error: `Monthly Pro limit reached (${PRO_MONTHLY_QUOTE_LIMIT}/${PRO_MONTHLY_QUOTE_LIMIT} quotations). Upgrade to Enterprise for unlimited access.`,
+        },
+        429,
+      );
+    }
+  }
 
   // Confirm DB record exists, belongs to caller, and matches storagePath
   const { data: exportRow, error: rowErr } = await adminClient
@@ -230,7 +328,12 @@ Deno.serve(async (req: Request) => {
       .update({ email_status: 'emailed' })
       .eq('id', exportId);
 
-    return jsonResponse({ ok: true, emailStatus: 'emailed', attached: attachments.length > 0 });
+    return jsonResponse({
+      ok: true,
+      emailStatus: 'emailed',
+      attached: attachments.length > 0,
+      quota: quotaMeta,
+    });
   } catch (err) {
     await adminClient
       .from('client_pdf_exports')
