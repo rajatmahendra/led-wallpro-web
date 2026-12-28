@@ -30,6 +30,7 @@ import {
   calculateQuoteOnServer,
   checkCurrentAuthUser,
   clearCachedPlanState,
+  consumeQuotationCredit,
   deleteSavedProject,
   fetchEnterpriseRatePresets,
   fetchMonthlyQuoteUsage,
@@ -276,9 +277,9 @@ function renderQuotaMeterHtml() {
       <div class="quota-meter-sub">Full access to 3D View, Studio, Structural 3D &amp; multi-page PDF exports.</div>
     `;
   }
-  const q = authState.monthlyQuota || {};
-  const limit = Number(q.limit || PRO_MONTHLY_QUOTE_LIMIT);
-  const used = Math.max(0, Number(q.used || 0));
+  const q = authState.quota || authState.monthlyQuota || {};
+  const limit = PRO_MONTHLY_QUOTE_LIMIT;
+  const used = Math.max(0, Number(q.used ?? authState.monthlyQuota?.used ?? 0));
   const remaining = Math.max(0, limit - used);
   const pct = Math.min(100, Math.round((used / Math.max(1, limit)) * 100));
   const stateLabel = used >= limit ? 'LIMIT REACHED' : `${remaining} LEFT`;
@@ -290,7 +291,7 @@ function renderQuotaMeterHtml() {
     </div>
     <div class="quota-meter-bar" aria-hidden="true"><div class="quota-meter-fill" style="width:${pct}%;"></div></div>
     <div class="quota-meter-row">
-      <span class="quota-meter-sub">${used >= limit ? 'Monthly Pro cap reached. Resets next calendar month.' : 'Standard watermarked PDF exports • resets on the 1st (UTC).'}</span>
+      <span class="quota-meter-sub">${used >= limit ? 'Monthly Pro cap reached. Upgrade to Enterprise for unlimited exports.' : 'Standard watermarked PDF exports.'}</span>
       <button type="button" class="quota-upgrade-link" data-upgrade-enterprise="1">Upgrade to Enterprise</button>
     </div>
   `;
@@ -298,9 +299,9 @@ function renderQuotaMeterHtml() {
 
 function syncQuotaReadouts() {
   const ent = getEnt();
-  const q = authState.monthlyQuota || {};
-  const limit = Number(q.limit || PRO_MONTHLY_QUOTE_LIMIT);
-  const used = Math.max(0, Number(q.used || 0));
+  const q = authState.quota || authState.monthlyQuota || {};
+  const limit = PRO_MONTHLY_QUOTE_LIMIT;
+  const used = Math.max(0, Number(q.used ?? authState.monthlyQuota?.used ?? 0));
   const toneClass = ent.hasFullAccess
     ? 'unlimited'
     : (used >= limit ? 'limit' : used >= Math.floor(limit * 0.8) ? 'warn' : '');
@@ -324,6 +325,7 @@ function syncQuotaReadouts() {
 async function refreshMonthlyQuota() {
   const ent = getEnt();
   if (!authState.user?.id || !ent.isPro) {
+    authState.quota = null;
     authState.monthlyQuota = {
       used: 0,
       limit: 0,
@@ -337,8 +339,33 @@ async function refreshMonthlyQuota() {
     syncEntitlementDebugObject();
     return authState.monthlyQuota;
   }
+  const { quota } = await fetchQuotationQuota();
+  if (quota) {
+    authState.quota = quota;
+    const resolved = getEnt();
+    authState.monthlyQuota = {
+      used: resolved.monthlyQuoteUsed,
+      limit: resolved.isUnlimited ? null : PRO_MONTHLY_QUOTE_LIMIT,
+      remaining: resolved.isUnlimited ? null : Math.max(0, PRO_MONTHLY_QUOTE_LIMIT - resolved.monthlyQuoteUsed),
+      unlimited: resolved.isUnlimited,
+      allowed: resolved.quotaAllowed,
+      source: 'get_quotation_quota',
+      loaded: true,
+    };
+    syncQuotaReadouts();
+    syncEntitlementDebugObject();
+    return authState.monthlyQuota;
+  }
   const usage = await fetchMonthlyQuoteUsage(authState.user.id, ent);
-  authState.monthlyQuota = { ...usage, loaded: true };
+  const used = Math.max(0, Number(usage.used || 0));
+  const limit = usage.unlimited ? null : PRO_MONTHLY_QUOTE_LIMIT;
+  authState.monthlyQuota = {
+    ...usage,
+    used,
+    limit,
+    remaining: usage.unlimited ? null : Math.max(0, PRO_MONTHLY_QUOTE_LIMIT - used),
+    loaded: true,
+  };
   syncQuotaReadouts();
   syncEntitlementDebugObject();
   return authState.monthlyQuota;
@@ -595,7 +622,7 @@ function syncEntitlementDebugObject() {
     lastEvent: d.lastEvent,
     lastCheckedAt: d.lastCheckedAt,
     serverVerified: Boolean(ent.serverVerified),
-    swCache: 'led-wallpro-v22',
+    swCache: 'led-wallpro-v23',
   };
 }
 
@@ -2982,7 +3009,10 @@ function setPdfArchiveStatusBadge(mode, text) {
 }
 
 function formatArchiveFailureBadge(res) {
-  if (res?.step === 'email_notify') return 'PDF downloaded • Archived (email queued)';
+  const detail = res?.errorMessage || res?.error?.message || '';
+  if (res?.step === 'email_notify') {
+    return detail ? `PDF downloaded • Email failed: ${detail.slice(0, 80)}` : 'PDF downloaded • Archived (email queued)';
+  }
   if (res?.step === 'db_insert') return 'PDF downloaded • Uploaded (log queued)';
   if (res?.step === 'storage_upload') return 'PDF downloaded • Upload queued';
   return 'PDF downloaded • Queued';
@@ -3325,6 +3355,7 @@ function openExportModal() {
   }
   syncInclude3dUI();
   syncQuotaReadouts();
+  setFeedback('exp-archive-status', '');
   modal.classList.remove('hidden');
   refreshMonthlyQuota().catch(() => {});
 }
@@ -3334,11 +3365,15 @@ function closeExportModal() {
 }
 
 async function exportQuotePdf() {
+  const ent = getEnt();
+  if (!ent.isPro) {
+    openUpgradeModal('Export Quote & PDF');
+    return;
+  }
+  // Local watermarked PDF download — never blocks on Edge Function calls
   const r = calculateWall(state.input, state.spares);
-  const srv = await requestServerQuoteAndGate(r, { forExport: true, actionLabel: 'Export Quote & PDF' });
-  if (!srv?.ok) return;
+  const q = calculateQuote(r, state.pricing);
   closeExportModal();
-  const q = srv.quote;
   const effState = getEffectivePdfState();
   renderPrintQuote(r, q);
   showToast('Generating watermarked flattened PDF…');
@@ -3361,32 +3396,21 @@ async function exportQuotePdf() {
     const pageTag = `${pageCount}P`;
     const fname = `${safeFilenamePart(state.pricing.quoteRef)}_${modeTag}_${pageTag}_Quote.pdf`;
     triggerFileDownload(pdfBlob, fname, 'application/pdf');
+    setPdfArchiveStatusBadge('ok', `PDF downloaded locally • ${fname}`);
     showToast(`Downloaded ${fname}`);
-    const totalCabinets = r.isMagneticFrame ? r.totalModules : (r.cabinet?.totalCabinets || 0);
-    const totalPixels = (r.totalResW || 0) * (r.totalResH || 0);
-    runBackgroundPdfArchive({
-      pdfBlob,
-      roomConfigId: state.activeTab === 'studio' ? (state.studio?.room?.lastSavedConfigId || null) : null,
-      projectName: `${state.input.buildName || 'LED Wall'} (${state.pricing.quoteRef})`,
-      clientName: state.pricing.clientName || 'Client Proposal',
-      totalCabinets,
-      totalPixels,
-      estimatedSubtotal: q?.subtotal || q?.grandTotal || 0,
-      includes3d: effState.pricing.include3dViews,
-      includesStructural3d: effState.pricing.includeStructural3d,
-      sourceTab: state.activeTab || 'calc',
-    });
   } catch (err) {
     console.warn('[PDF Export] Falling back to browser print preview:', err);
-    setPdfArchiveStatusBadge('queued', 'PDF downloaded • Queued');
+    setPdfArchiveStatusBadge('queued', `PDF print fallback: ${err?.message || 'renderer error'}`);
     setTimeout(() => window.print(), 80);
   }
 }
 
 async function archiveAndEmailQuotePdf() {
-  const r = calculateWall(state.input, state.spares);
-  const srv = await requestServerQuoteAndGate(r, { forExport: true, actionLabel: 'Archive & Email PDF' });
-  if (!srv?.ok) return;
+  const ent = getEnt();
+  if (!ent.isPro) {
+    openUpgradeModal('Archive & Email PDF');
+    return;
+  }
   if (!authState.user?.id) {
     showToast('Sign in to archive & email PDFs');
     openAuthModal('signin');
@@ -3396,13 +3420,48 @@ async function archiveAndEmailQuotePdf() {
   const prevLabel = btn?.textContent || '☁️ Archive & Email PDF';
   if (btn) {
     btn.disabled = true;
-    btn.textContent = '⏳ Generating & Archiving…';
+    btn.textContent = '⏳ Checking quota & archiving…';
   }
-  const q = srv.quote;
-  const effState = getEffectivePdfState();
-  renderPrintQuote(r, q);
-  showToast('Generating PDF, downloading & archiving…');
+  setFeedback('exp-archive-status', 'Checking quotation credit via consume_quotation_credit()…', 'info');
+
   try {
+    // 1. Always consume/verify quotation credit FIRST before calling notify-pdf-export
+    const credit = await consumeQuotationCredit();
+    if (!credit.ok) {
+      const errMsg = credit.error?.message || 'Quotation credit check failed.';
+      if (credit.quota) {
+        authState.quota = credit.quota;
+        syncQuotaReadouts();
+      }
+      setFeedback('exp-archive-status', `Cannot archive & email: ${errMsg}`, 'error');
+      setPdfArchiveStatusBadge('queued', `Quota blocked: ${errMsg}`);
+      if (credit.code === 'QUOTA_EXCEEDED') {
+        showToast(errMsg);
+      } else {
+        showToast(`Credit check failed: ${errMsg}`);
+      }
+      return;
+    }
+    if (credit.quota) {
+      authState.quota = credit.quota;
+      authState.monthlyQuota = {
+        used: credit.quota.used,
+        limit: credit.quota.unlimited ? null : PRO_MONTHLY_QUOTE_LIMIT,
+        remaining: credit.quota.unlimited ? null : Math.max(0, PRO_MONTHLY_QUOTE_LIMIT - credit.quota.used),
+        unlimited: credit.quota.unlimited,
+        allowed: credit.quota.allowed,
+        source: 'consume_quotation_credit',
+        loaded: true,
+      };
+      syncQuotaReadouts();
+    }
+
+    // 2. Generate flattened watermarked PDF & always trigger local download first
+    const r = calculateWall(state.input, state.spares);
+    const q = calculateQuote(r, state.pricing);
+    const effState = getEffectivePdfState();
+    renderPrintQuote(r, q);
+    setFeedback('exp-archive-status', 'Generating PDF, uploading to archive & invoking notify-pdf-export…', 'info');
     const effBrand = getEffectiveBrand();
     const logoSrc = effBrand.logoSrc && effBrand.logoSrc.startsWith('data:image/')
       ? effBrand.logoSrc
@@ -3420,8 +3479,9 @@ async function archiveAndEmailQuotePdf() {
     const pageCount = 1 + (effState.pricing.include3dViews ? 1 : 0) + (effState.pricing.includeStructural3d ? 1 : 0);
     const pageTag = `${pageCount}P`;
     const fname = `${safeFilenamePart(state.pricing.quoteRef)}_${modeTag}_${pageTag}_Quote.pdf`;
-    // Always trigger browser download first so the user never loses their file
     triggerFileDownload(pdfBlob, fname, 'application/pdf');
+
+    // 3. Upload to Storage, log export row, and invoke notify-pdf-export AFTER consume_quotation_credit() succeeded
     const totalCabinets = r.isMagneticFrame ? r.totalModules : (r.cabinet?.totalCabinets || 0);
     const totalPixels = (r.totalResW || 0) * (r.totalResH || 0);
     const res = await runBackgroundPdfArchive({
@@ -3436,19 +3496,29 @@ async function archiveAndEmailQuotePdf() {
       includesStructural3d: effState.pricing.includeStructural3d,
       sourceTab: state.activeTab || 'calc',
     });
+
     if (res?.status === 'archived_emailed') {
+      setFeedback('exp-archive-status', `PDF downloaded, archived & emailed (${fname}).`, 'success');
       showToast(`Downloaded, archived & emailed: ${fname}`);
     } else if (res?.step === 'email_notify') {
-      showToast(`Downloaded & archived (email queued): ${res.error?.message || 'check Edge Function'}`);
+      const detail = res.errorMessage || res.error?.message || 'Edge Function "notify-pdf-export" unreachable';
+      setFeedback('exp-archive-status', `PDF downloaded & archived, but email notification failed: ${detail}`, 'error');
+      showToast(`Email failed: ${detail}`);
     } else if (res?.step === 'db_insert') {
-      showToast(`Downloaded & uploaded (log failed): ${res.error?.message || 'check table RLS'}`);
+      const detail = res.error?.message || 'Could not log export in client_pdf_exports';
+      setFeedback('exp-archive-status', `PDF downloaded & uploaded, but DB log failed: ${detail}`, 'error');
+      showToast(`DB log failed: ${detail}`);
     } else {
-      showToast(`Downloaded locally (archive queued): ${res?.error?.message || 'network/storage error'}`);
+      const detail = res?.error?.message || 'Network or Storage error';
+      setFeedback('exp-archive-status', `PDF downloaded locally, but archive failed: ${detail}`, 'error');
+      showToast(`Archive failed: ${detail}`);
     }
   } catch (err) {
+    const detail = err?.message || 'Unexpected error';
     console.warn('[Archive & Email PDF] Error:', err);
-    setPdfArchiveStatusBadge('queued', 'PDF downloaded • Queued');
-    showToast(`Could not generate PDF: ${err?.message || 'unexpected error'}`);
+    setFeedback('exp-archive-status', `Archive & Email error: ${detail}`, 'error');
+    setPdfArchiveStatusBadge('queued', `Error: ${detail.slice(0, 72)}`);
+    showToast(`Archive & Email error: ${detail}`);
   } finally {
     if (btn) {
       btn.disabled = false;

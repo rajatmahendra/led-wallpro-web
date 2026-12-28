@@ -215,10 +215,12 @@ function normalizeQuotaResponse(raw) {
   const isEnterprisePlan = rawPlan === 'enterprise' || row.is_enterprise === true || row.isEnterprise === true;
   const unlimited = Boolean(row.unlimited === true || isAdmin || isEnterprisePlan);
   const limitRaw = row.limit ?? row.monthly_limit ?? row.monthly_quote_limit;
-  const limit = unlimited ? null : (limitRaw == null ? (rawPlan === 'pro' ? PRO_MONTHLY_QUOTE_LIMIT : 0) : Number(limitRaw));
   const used = Math.max(0, Number(row.used ?? row.monthly_quote_used ?? row.count ?? 0));
-  const remRaw = row.remaining ?? row.monthly_quote_remaining;
-  const remaining = unlimited ? null : Math.max(0, Number(remRaw ?? Math.max(0, (limit || 0) - used)));
+  const rawLimitNum = limitRaw == null ? PRO_MONTHLY_QUOTE_LIMIT : Number(limitRaw);
+  const limit = unlimited
+    ? null
+    : ((Number.isFinite(rawLimitNum) && rawLimitNum > 0) ? Math.min(PRO_MONTHLY_QUOTE_LIMIT, rawLimitNum) : (rawPlan === 'free' ? 0 : PRO_MONTHLY_QUOTE_LIMIT));
+  const remaining = unlimited ? null : Math.max(0, (limit || 0) - used);
   return {
     plan: rawPlan || (isEnterprisePlan ? 'enterprise' : ''),
     plan_tier: String(row.plan_tier ?? row.plan ?? '').trim().toLowerCase(),
@@ -228,7 +230,7 @@ function normalizeQuotaResponse(raw) {
     limit,
     remaining,
     unlimited,
-    allowed: unlimited ? true : Boolean(row.allowed ?? (limit > 0 && used < limit)),
+    allowed: unlimited ? true : Boolean((limit || 0) > 0 && used < (limit || 0) && row.allowed !== false),
     source: 'get_quotation_quota',
     raw: row,
   };
@@ -643,6 +645,43 @@ export async function fetchQuotationQuota() {
     authDiagnostics.quotaStatus = 'exception';
     console.warn('[LED WallPro Auth] get_quotation_quota exception:', summarizeError(err));
     return { quota: null, error: err };
+  }
+}
+
+/**
+ * Calls `supabase.rpc('consume_quotation_credit')` before invoking `notify-pdf-export`.
+ * Enforces the 20/month Pro quota server-side and returns normalized quota state + real errors.
+ */
+export async function consumeQuotationCredit() {
+  const client = getSupabaseClient();
+  if (!client) {
+    return { ok: false, code: 'OFFLINE', quota: null, error: new Error('Supabase client unavailable (check connection).') };
+  }
+  try {
+    const { data, error } = await client.rpc('consume_quotation_credit');
+    if (error) {
+      const msg = String(error.message || 'Quota check failed');
+      const code = /QUOTA_EXCEEDED|limit reached/i.test(msg)
+        ? 'QUOTA_EXCEEDED'
+        : /PLAN_REQUIRED/i.test(msg)
+          ? 'PLAN_REQUIRED'
+          : (error.code || 'RPC_ERROR');
+      return { ok: false, code, quota: null, error };
+    }
+    const row = Array.isArray(data) ? data[0] : data;
+    if (row && typeof row === 'object' && row.allowed === false) {
+      const msg = String(row.error || row.message || `Monthly Pro limit reached (${PRO_MONTHLY_QUOTE_LIMIT}/${PRO_MONTHLY_QUOTE_LIMIT}).`);
+      return { ok: false, code: 'QUOTA_EXCEEDED', quota: normalizeQuotaResponse(row), error: new Error(msg) };
+    }
+    const normalized = normalizeQuotaResponse(row);
+    if (normalized) {
+      authDiagnostics.quotaStatus = 'ok';
+      authDiagnostics.quotaPlan = normalized.plan || normalized.plan_tier || null;
+      authDiagnostics.quotaIsAdmin = normalized.is_admin === true;
+    }
+    return { ok: true, code: null, quota: normalized, error: null };
+  } catch (err) {
+    return { ok: false, code: 'EXCEPTION', quota: null, error: err };
   }
 }
 

@@ -242,3 +242,58 @@ $$;
 revoke all on function public.get_my_entitlements() from public;
 revoke all on function public.get_my_entitlements() from anon;
 grant execute on function public.get_my_entitlements() to authenticated;
+
+-- Atomic credit check/consumption gate called before invoking `notify-pdf-export`.
+-- Does not double-count rows because the subsequent insert into `public.client_pdf_exports` persists the export.
+create or replace function public.consume_quotation_credit()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_q jsonb;
+  v_used integer := 0;
+  v_limit integer := 20;
+begin
+  if v_uid is null then
+    raise exception 'AUTH_REQUIRED: Sign in required'
+      using errcode = '28000';
+  end if;
+
+  -- Serialize concurrent credit checks per user inside the transaction
+  perform pg_advisory_xact_lock(hashtextextended('wallpro_credit_' || v_uid::text, 0));
+
+  v_q := public.get_quotation_quota();
+
+  if coalesce((v_q ->> 'unlimited')::boolean, false) then
+    return v_q || jsonb_build_object('ok', true, 'consumed', false);
+  end if;
+
+  if coalesce(v_q ->> 'plan', 'free') <> 'pro' then
+    raise exception 'PLAN_REQUIRED: Active Pro or Enterprise plan required to archive & email quotations.'
+      using errcode = '42501';
+  end if;
+
+  v_used := coalesce((v_q ->> 'used')::integer, 0);
+  v_limit := 20;
+
+  if v_used >= v_limit then
+    raise exception 'PRO_MONTHLY_QUOTA_EXCEEDED: Monthly Pro limit reached (20/20 quotations). Upgrade to Enterprise for unlimited access.'
+      using errcode = 'P0001';
+  end if;
+
+  return v_q || jsonb_build_object(
+    'ok', true,
+    'consumed', true,
+    'limit', v_limit,
+    'used', v_used,
+    'remaining', greatest(0, v_limit - v_used)
+  );
+end;
+$$;
+
+revoke all on function public.consume_quotation_credit() from public;
+revoke all on function public.consume_quotation_credit() from anon;
+grant execute on function public.consume_quotation_credit() to authenticated;

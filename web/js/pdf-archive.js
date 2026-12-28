@@ -204,6 +204,7 @@ export async function archiveAndNotifyClientPdf({
     });
 
     if (fnError || fnData?.ok === false) {
+      const errorMessage = await describeEdgeInvokeError(fnError, fnData);
       return {
         status: 'queued',
         emailStatus: fnData?.emailStatus || 'queued',
@@ -213,7 +214,8 @@ export async function archiveAndNotifyClientPdf({
         emailOk: false,
         exportId,
         storagePath,
-        error: fnError || new Error(fnData?.error || 'Email notification failed'),
+        errorMessage,
+        error: fnError || new Error(errorMessage),
       };
     }
 
@@ -226,9 +228,11 @@ export async function archiveAndNotifyClientPdf({
       emailOk: true,
       exportId,
       storagePath,
+      errorMessage: '',
       error: null,
     };
   } catch (err) {
+    const errorMessage = await describeEdgeInvokeError(err, null);
     return {
       status: 'queued',
       emailStatus: 'queued',
@@ -238,9 +242,49 @@ export async function archiveAndNotifyClientPdf({
       emailOk: false,
       exportId,
       storagePath,
+      errorMessage,
       error: err,
     };
   }
+}
+
+/**
+ * Extracts a real, user-facing status/error message when `supabase.functions.invoke` fails
+ * (including unreachable Edge Function, CORS/network errors, or non-2xx JSON payloads).
+ */
+export async function describeEdgeInvokeError(fnError, fnData) {
+  if (fnData?.error) return String(fnData.error);
+  const status = fnError?.context?.status;
+  if (fnError?.context && typeof fnError.context.clone === 'function') {
+    try {
+      const body = await fnError.context.clone().json();
+      if (body?.error) {
+        return status ? `Edge Function HTTP ${status}: ${body.error}` : String(body.error);
+      }
+    } catch {
+      try {
+        const text = (await fnError.context.clone().text()).trim().slice(0, 180);
+        if (text) return status ? `Edge Function HTTP ${status}: ${text}` : text;
+      } catch {
+        // ignore body read errors
+      }
+    }
+  } else if (fnError?.context && typeof fnError.context.json === 'function') {
+    try {
+      const body = await fnError.context.json();
+      if (body?.error) {
+        return status ? `Edge Function HTTP ${status}: ${body.error}` : String(body.error);
+      }
+    } catch {
+      // ignore non-JSON body
+    }
+  }
+  const rawMsg = String(fnError?.message || fnError || '').trim();
+  if (/failed to send a request|failed to fetch|networkerror/i.test(rawMsg)) {
+    return `Edge Function "notify-pdf-export" unreachable (${rawMsg})`;
+  }
+  if (status && rawMsg) return `Edge Function HTTP ${status}: ${rawMsg}`;
+  return rawMsg || 'Edge Function "notify-pdf-export" could not be reached';
 }
 
 /**
