@@ -27,9 +27,14 @@ import {
 } from './engine.js';
 import { mount3DViewport, renderSnapshotDataUrl } from './viewer3d.js';
 import {
+  calculateQuoteOnServer,
   checkCurrentAuthUser,
+  clearCachedPlanState,
   deleteSavedProject,
+  fetchEnterpriseRatePresets,
   fetchMonthlyQuoteUsage,
+  fetchQuotationQuota,
+  fetchServerEntitlements,
   fetchUserProfile,
   formatExpiryDate,
   getAuthDiagnostics,
@@ -45,7 +50,9 @@ import {
   signInWithEmail,
   signOutUser,
   signUpWithEmail,
+  suggestRateOnServer,
   updateWhiteLabelProfile,
+  verifyFeatureAccessOnServer,
 } from './auth.js';
 import {
   getLockedWatermarkPageDataUrl,
@@ -80,17 +87,14 @@ import {
 
 const STORAGE_KEY = 'led_wallpro_pwa_v1';
 
-const ENTERPRISE_RATE_PRESETS = [
-  { id: 'retail', label: 'Retail Std', marginPct: 22, structurePerSqFtInr: 650, installInr: 25000, gstPct: 18 },
-  { id: 'govt', label: 'Corp / Govt', marginPct: 16, structurePerSqFtInr: 780, installInr: 35000, gstPct: 18 },
-  { id: 'partner', label: 'Channel Partner', marginPct: 12, structurePerSqFtInr: 580, installInr: 20000, gstPct: 18 },
-  { id: 'rental', label: 'Rental / Event', marginPct: 28, structurePerSqFtInr: 450, installInr: 30000, gstPct: 18 },
-];
-
-// Runtime-only auth & subscription state (never cached in localStorage so Pro cannot be spoofed)
+// Runtime-only auth & subscription state (never cached in localStorage so Pro/Admin cannot be spoofed)
 const authState = {
   user: null,
   profile: null,
+  quota: null,
+  serverEnt: null,
+  ratePresets: [],
+  serverQuote: null,
   savedProjects: [],
   authMode: 'signin',
   selectedPlan: 'yearly',
@@ -107,7 +111,145 @@ const authState = {
 };
 
 function getEnt() {
-  return getEntitlements(authState.profile, authState.user);
+  return getEntitlements(authState.profile, authState.serverEnt, authState.quota);
+}
+
+function buildServerCalcPayload(r, { forExport = false, requireFeature = '', presetId = '' } = {}) {
+  const ent = getEnt();
+  const include3d = ent.hasFullAccess && Boolean(state.pricing.include3dViews);
+  const includeStruct = ent.hasFullAccess && (state.pricing.includeStructural3d !== false);
+  return {
+    forExport,
+    sourceTab: state.activeTab || 'calc',
+    requireFeature,
+    include3dViews: include3d,
+    includeStructural3d: includeStruct,
+    presetId,
+    pricing: {
+      currency: state.pricing.currency,
+      isInternalView: Boolean(state.pricing.isInternalView),
+      costPerSqFtInr: Number(state.pricing.costPerSqFtInr) || 0,
+      structurePerSqFtInr: Number(state.pricing.structurePerSqFtInr) || 0,
+      processorInr: Number(state.pricing.processorInr) || 0,
+      installInr: Number(state.pricing.installInr) || 0,
+      sparesInr: Number(state.pricing.sparesInr) || 0,
+      marginPct: Number(state.pricing.marginPct) || 0,
+      gstPct: Number(state.pricing.gstPct) || 18,
+    },
+    specs: {
+      env: r.env,
+      pitchMm: r.pitch?.pitchMm || 4.0,
+      areaSqFt: r.areaSqFt,
+      totalResW: r.totalResW,
+      totalResH: r.totalResH,
+      totalPixels: r.totalPixels,
+      totalModules: r.totalModules,
+      totalCabinets: r.isMagneticFrame ? 0 : (r.cabinet?.totalCabinets || 0),
+      modsPerCabW: r.cabinet?.modsPerCabW || 1,
+      modsPerCabH: r.cabinet?.modsPerCabH || 1,
+      modResW: r.modResW || 64,
+      modResH: r.modResH || 64,
+      dcPeakW: (r.peakKw || 0) * 1000,
+      smpsW: r.smps?.w || 200,
+      acRunM: Number(state.input?.acRunM) || 15,
+      isMagneticFrame: Boolean(r.isMagneticFrame),
+      magneticPillars: r.magneticPillars || 0,
+      mounting: state.input?.mounting || 'WALL_MOUNT',
+      controllerBrand: state.input?.controllerBrand || 'NOVASTAR',
+      isRental: Boolean(r.pitch?.rental),
+    },
+  };
+}
+
+async function applyServerEntitlements() {
+  if (!authState.user?.id) {
+    authState.serverEnt = null;
+    authState.quota = null;
+    authState.ratePresets = [];
+    syncQuotaReadouts();
+    syncEntitlementDebugObject();
+    return null;
+  }
+  const [{ entitlements }, { quota }] = await Promise.all([
+    fetchServerEntitlements(authState.user.id),
+    fetchQuotationQuota(),
+  ]);
+  if (entitlements) authState.serverEnt = entitlements;
+  if (quota) authState.quota = quota;
+
+  const resolved = getEnt();
+  authState.monthlyQuota = {
+    used: resolved.monthlyQuoteUsed,
+    limit: resolved.monthlyQuoteLimit,
+    remaining: resolved.monthlyQuoteRemaining,
+    unlimited: resolved.isUnlimited,
+    allowed: resolved.quotaAllowed,
+    source: quota ? 'get_quotation_quota' : (entitlements ? 'server_entitlements' : 'profile'),
+    loaded: true,
+  };
+  if (resolved.hasFullAccess) {
+    const { presets } = await fetchEnterpriseRatePresets();
+    authState.ratePresets = Array.isArray(presets) ? presets : [];
+  } else {
+    authState.ratePresets = [];
+  }
+  syncQuotaReadouts();
+  syncEntitlementDebugObject();
+  return authState.serverEnt;
+}
+
+async function requestServerQuoteAndGate(r, { forExport = false, requireFeature = '', presetId = '', actionLabel = 'Export PDF Quotation' } = {}) {
+  const ent = getEnt();
+  if (!authState.user?.id || !ent.isPro) {
+    openUpgradeModal(actionLabel);
+    return null;
+  }
+  const res = await calculateQuoteOnServer(buildServerCalcPayload(r, { forExport, requireFeature, presetId }));
+  if (res.entitlements) {
+    authState.serverEnt = res.entitlements;
+    authState.monthlyQuota = {
+      used: res.entitlements.monthlyQuoteUsed,
+      limit: res.entitlements.monthlyQuoteLimit,
+      remaining: res.entitlements.monthlyQuoteRemaining,
+      unlimited: res.entitlements.isUnlimited,
+      allowed: res.entitlements.quotaAllowed,
+      source: 'calculate_quote',
+      loaded: true,
+    };
+    syncEntitlementUI();
+  }
+  if (!res.ok) {
+    if (res.code === 'QUOTA_EXCEEDED' || res.status === 429) {
+      closeExportModal();
+      openUpgradeModal(res.error || 'Monthly Pro limit reached (20/20 quotations). Upgrade to Enterprise for unlimited access');
+      showToast('Monthly Pro limit reached (20/20 used). Upgrade to Enterprise.');
+      return null;
+    }
+    if (res.code === 'ENTERPRISE_REQUIRED' || res.code === 'PLAN_REQUIRED' || res.status === 403) {
+      closeExportModal();
+      openUpgradeModal(res.error || 'Enterprise or Admin access required');
+      return null;
+    }
+    showToast(res.error || 'Server pricing verification failed — please retry online.');
+    return null;
+  }
+  authState.serverQuote = res.quote;
+  if (res.quote?.serverVerified && res.bom) {
+    r.projectSolution = { ...(r.projectSolution || {}), ...res.bom };
+  }
+  return res;
+}
+
+async function syncSuggestedRateFromServer(pitchMm, env) {
+  if (!authState.user?.id || !getEnt().isPro) return;
+  const { costPerSqFtInr } = await suggestRateOnServer(pitchMm, env);
+  if (costPerSqFtInr && costPerSqFtInr > 0) {
+    state.pricing.costPerSqFtInr = costPerSqFtInr;
+    saveState();
+    const inp = document.getElementById('inp-cost-sqft');
+    if (inp) inp.value = String(costPerSqFtInr);
+    updateCalcLiveOutputs();
+  }
 }
 
 function getEffectivePdfState() {
@@ -128,8 +270,8 @@ function renderQuotaMeterHtml() {
   if (ent.hasFullAccess) {
     return `
       <div class="quota-meter-row">
-        <strong>${ent.isEnterprise ? 'Enterprise' : 'Admin'} • Unlimited Quotations</strong>
-        <span class="badge green">UNLIMITED</span>
+        <strong>Enterprise • Unlimited Quotations</strong>
+        <span class="badge green">ENTERPRISE</span>
       </div>
       <div class="quota-meter-sub">Full access to 3D View, Studio, Structural 3D &amp; multi-page PDF exports.</div>
     `;
@@ -301,12 +443,12 @@ const DEFAULT_STATE = {
     isInternalView: false,
     include3dViews: false,
     includeStructural3d: true,
-    costPerSqFtInr: 5200,
-    structurePerSqFtInr: 650,
-    processorInr: 55000,
-    installInr: 25000,
-    sparesInr: 18000,
-    marginPct: 22,
+    costPerSqFtInr: 0,
+    structurePerSqFtInr: 0,
+    processorInr: 0,
+    installInr: 0,
+    sparesInr: 0,
+    marginPct: 0,
     gstPct: 18,
     validityDays: 15,
   },
@@ -415,10 +557,21 @@ function syncEntitlementDebugObject() {
     userId: authState.user?.id || d.userId || null,
     profile: authState.profile
       ? {
+          plan: authState.profile.plan,
           plan_tier: authState.profile.plan_tier,
+          is_admin: authState.profile.is_admin,
           subscription_status: authState.profile.subscription_status,
           expires_at: authState.profile.expires_at,
           raw_expires_at: authState.profile.raw_expires_at ?? authState.profile.expires_at,
+        }
+      : null,
+    quota: authState.quota
+      ? {
+          plan: authState.quota.plan,
+          is_admin: authState.quota.is_admin,
+          unlimited: authState.quota.unlimited,
+          used: authState.quota.used,
+          limit: authState.quota.limit,
         }
       : null,
     isSubscriptionActive: ent.isSubscriptionActive,
@@ -427,6 +580,7 @@ function syncEntitlementDebugObject() {
     isEnterprise: ent.isEnterprise,
     isAdmin: ent.isAdmin,
     hasFullAccess: ent.hasFullAccess,
+    isStrictPro: ent.isStrictPro,
     canAccess3D: ent.canAccess3D,
     canAccessStudio: ent.canAccessStudio,
     canAccessStructural3D: ent.canAccessStructural3D,
@@ -434,12 +588,14 @@ function syncEntitlementDebugObject() {
     monthlyQuotaLimit: ent.monthlyQuoteLimit,
     planTier: ent.planTier,
     profileStatus: d.profileStatus,
+    quotaStatus: d.quotaStatus,
     getSessionStatus: d.getSessionStatus,
     getUserStatus: d.getUserStatus,
     error: d.profileError || d.getUserError || d.getSessionError || null,
     lastEvent: d.lastEvent,
     lastCheckedAt: d.lastCheckedAt,
-    swCache: 'led-wallpro-v20',
+    serverVerified: Boolean(ent.serverVerified),
+    swCache: 'led-wallpro-v22',
   };
 }
 
@@ -463,11 +619,8 @@ function syncEntitlementUI() {
       const shortUser = (authState.user.email || 'Account').split('@')[0].slice(0, 10);
       authLabel.textContent = shortUser;
       tierBadge.classList.remove('hidden');
-      if (ent.isEnterprise) {
+      if (ent.hasFullAccess) {
         tierBadge.textContent = 'ENTERPRISE';
-        tierBadge.className = 'tier-pill enterprise';
-      } else if (ent.isAdmin) {
-        tierBadge.textContent = 'ADMIN';
         tierBadge.className = 'tier-pill enterprise';
       } else if (ent.isPro) {
         tierBadge.textContent = 'PRO';
@@ -482,9 +635,9 @@ function syncEntitlementUI() {
     }
   }
 
-  // Strictly hide 3D and Studio tabs for non-Enterprise / non-Admin accounts
-  nav3dBtn?.classList.toggle('hidden', !ent.hasFullAccess);
-  navStudioBtn?.classList.toggle('hidden', !ent.hasFullAccess);
+  // Only hide 3D and Studio tabs when the resolved user is strictly 'pro' with is_admin === false
+  nav3dBtn?.classList.toggle('hidden', ent.isStrictPro);
+  navStudioBtn?.classList.toggle('hidden', ent.isStrictPro);
 
   exportLock?.classList.toggle('hidden', ent.isPro);
   nav3dLock?.classList.toggle('hidden', ent.hasFullAccess);
@@ -492,7 +645,7 @@ function syncEntitlementUI() {
   document.getElementById('exp-3d-toggle-row')?.classList.toggle('hidden', !ent.hasFullAccess);
   document.getElementById('exp-download-3d')?.classList.toggle('hidden', !ent.hasFullAccess);
 
-  const canViewArchive = isArchiveAdmin(authState.user, authState.profile);
+  const canViewArchive = isArchiveAdmin(authState.serverEnt, authState.profile, authState.quota);
   document.getElementById('exp-pop-archive')?.classList.toggle('hidden', !canViewArchive);
   document.getElementById('profile-pdf-archive-section')?.classList.toggle('hidden', !canViewArchive);
   applyHeaderBranding();
@@ -505,7 +658,7 @@ function switchTab(tabId, { silentRedirect = false } = {}) {
   closeExportPopover();
   const ent = getEnt();
   let targetTab = tabId || 'calc';
-  if ((targetTab === 'view3d' || targetTab === 'studio') && !ent.hasFullAccess) {
+  if ((targetTab === 'view3d' || targetTab === 'studio') && ent.isStrictPro) {
     if (!silentRedirect) {
       openUpgradeModal(targetTab === 'studio' ? 'LED Studio (Enterprise / Admin)' : 'Interactive 3D View (Enterprise / Admin)');
     }
@@ -833,17 +986,17 @@ function renderCalcTab(report, quote) {
           <h2 class="card-title">Client Quote &amp; Export</h2>
           <p class="card-sub">${esc(displayBrand)} • HSN ${esc(state.brand.hsnCode)}</p>
         </div>
-        <span class="badge ${ent.isEnterprise ? 'amber' : state.pricing.isInternalView ? 'amber' : 'green'}">${ent.isEnterprise ? 'ENTERPRISE' : state.pricing.isInternalView ? 'INTERNAL' : ent.isPro ? 'PRO VIEW' : 'LOCKED'}</span>
+        <span class="badge ${ent.hasFullAccess ? 'amber' : state.pricing.isInternalView ? 'amber' : 'green'}">${ent.hasFullAccess ? 'ENTERPRISE' : state.pricing.isInternalView ? 'INTERNAL' : ent.isPro ? 'PRO VIEW' : 'LOCKED'}</span>
       </div>
 
-      ${ent.isEnterprise ? `
+      ${ent.hasFullAccess && Array.isArray(authState.ratePresets) && authState.ratePresets.length ? `
         <div class="enterprise-rate-strip">
           <div class="label-row">
             <span>🏢 Team Rate-Card Presets</span>
-            <span class="badge amber">ENTERPRISE</span>
+            <span class="badge amber">SERVER-VERIFIED</span>
           </div>
           <div class="chip-row">
-            ${ENTERPRISE_RATE_PRESETS.map((tp) => `<button type="button" class="chip ${authState.activeTeamPreset === tp.id ? 'active' : ''}" data-team-preset="${tp.id}">${esc(tp.label)} (${tp.marginPct}%)</button>`).join('')}
+            ${authState.ratePresets.map((tp) => `<button type="button" class="chip ${authState.activeTeamPreset === tp.id ? 'active' : ''}" data-team-preset="${esc(tp.id)}">${esc(tp.label)} (${tp.marginPct}%)</button>`).join('')}
           </div>
         </div>
       ` : ''}
@@ -1064,7 +1217,7 @@ function buildCalcOutputsHtml(r) {
       </div>
     </div>
 
-    ${getEnt().hasFullAccess ? buildStructuralLoadCardHtml(r) : ''}
+    ${getEnt().isStrictPro ? '' : buildStructuralLoadCardHtml(r)}
 
     ${buildProjectSolutionHtml(r)}
 
@@ -1473,7 +1626,7 @@ function bindDynamicOutputEvents() {
     try { window.__activeStructViewer.destroy(); } catch {}
     window.__activeStructViewer = null;
   }
-  if (structCanvas && getEnt().hasFullAccess) {
+  if (structCanvas && !getEnt().isStrictPro) {
     const structReport = calculateWall(state.input, state.spares);
     const viewer = mountStructural3DViewer(structCanvas, structReport, {
       preset: 'ISO',
@@ -1645,6 +1798,7 @@ function bindCalcEvents() {
       if (first) {
         state.input.pitchId = first.id;
         state.pricing.costPerSqFtInr = suggestCostPerSqFtInr(first.pitchMm, nextEnv);
+        syncSuggestedRateFromServer(first.pitchMm, nextEnv).catch(() => {});
       }
       state.spares.manual = false;
       saveState();
@@ -1678,6 +1832,7 @@ function bindCalcEvents() {
       if (!p) return;
       state.input.pitchId = p.id;
       state.pricing.costPerSqFtInr = suggestCostPerSqFtInr(p.pitchMm, state.input.env);
+      syncSuggestedRateFromServer(p.pitchMm, state.input.env).catch(() => {});
       saveState();
       renderActiveTab();
     });
@@ -1748,10 +1903,16 @@ function bindCalcEvents() {
   }
 
   document.querySelectorAll('[data-team-preset]').forEach((b) => {
-    b.addEventListener('click', () => {
-      if (!getEnt().isEnterprise) return;
-      const preset = ENTERPRISE_RATE_PRESETS.find((x) => x.id === b.dataset.teamPreset);
+    b.addEventListener('click', async () => {
+      if (!getEnt().hasFullAccess) {
+        openUpgradeModal('Team Rate-Card Presets (Enterprise / Admin)');
+        return;
+      }
+      const preset = (authState.ratePresets || []).find((x) => x.id === b.dataset.teamPreset);
       if (!preset) return;
+      const r = calculateWall(state.input, state.spares);
+      const srv = await requestServerQuoteAndGate(r, { presetId: preset.id, requireFeature: 'rate_presets' });
+      if (!srv?.ok) return;
       authState.activeTeamPreset = preset.id;
       state.pricing.marginPct = preset.marginPct;
       state.pricing.structurePerSqFtInr = preset.structurePerSqFtInr;
@@ -1759,7 +1920,7 @@ function bindCalcEvents() {
       state.pricing.gstPct = preset.gstPct;
       saveState();
       renderActiveTab();
-      showToast(`Applied ${preset.label} team rate-card`);
+      showToast(`Applied ${preset.label} team rate-card (server-verified)`);
     });
   });
 
@@ -2664,13 +2825,11 @@ async function copyTextToClipboard(txt, successMsg) {
   }
 }
 
-function copyWhatsAppQuote() {
-  if (!getEnt().isPro) {
-    openUpgradeModal('White-Label Quote & WhatsApp Export');
-    return;
-  }
+async function copyWhatsAppQuote() {
   const r = calculateWall(state.input, state.spares);
-  const q = calculateQuote(r, state.pricing);
+  const srv = await requestServerQuoteAndGate(r, { actionLabel: 'White-Label Quote & WhatsApp Export' });
+  if (!srv?.ok) return;
+  const q = srv.quote;
   const eff = getEffectiveBrand();
   const brandPayload = { ...state.brand, companyName: eff.displayName, whiteLabelActive: false, gstin: eff.gstin };
   const txt = buildWhatsAppSummary(r, state.pricing, q, brandPayload, state.input.buildName);
@@ -2837,6 +2996,9 @@ function runBackgroundPdfArchive({
   totalCabinets,
   totalPixels,
   estimatedSubtotal,
+  includes3d = false,
+  includesStructural3d = false,
+  sourceTab = 'calc',
 }) {
   setPdfArchiveStatusBadge('working', 'PDF downloaded • Archiving…');
   return archiveAndNotifyClientPdf({
@@ -2848,6 +3010,9 @@ function runBackgroundPdfArchive({
     totalCabinets,
     totalPixels,
     estimatedSubtotal,
+    includes3d,
+    includesStructural3d,
+    sourceTab,
   }).then((res) => {
     if (res.status === 'archived_emailed') {
       setPdfArchiveStatusBadge('ok', 'PDF downloaded • Archived & emailed');
@@ -2878,6 +3043,12 @@ async function handleExportPopPdf() {
     if (!ent.hasFullAccess) {
       switchTab('calc', { silentRedirect: true });
       openUpgradeModal('LED Studio PDF (Enterprise / Admin)');
+      return;
+    }
+    const studioCheck = await verifyFeatureAccessOnServer('studio');
+    if (!studioCheck?.allowed) {
+      switchTab('calc', { silentRedirect: true });
+      openUpgradeModal(studioCheck?.error || 'LED Studio PDF (Enterprise / Admin)');
       return;
     }
     const snap = computeStudioSnapshot(state.studio);
@@ -2913,6 +3084,9 @@ async function handleExportPopPdf() {
         totalCabinets: room?.totalCabinets || snap.matrix?.totalCabinets || 0,
         totalPixels: room?.totalPixels || snap.matrix?.totalPixels || 0,
         estimatedSubtotal: 0,
+        includes3d: true,
+        includesStructural3d: false,
+        sourceTab: 'studio',
       });
     } catch (err) {
       console.warn('[Studio PDF] Falling back to browser print preview:', err);
@@ -2932,7 +3106,7 @@ async function loadAndRenderPdfArchive() {
   const listEl = document.getElementById('pdf-archive-list');
   const summaryEl = document.getElementById('pdf-archive-summary');
   if (!listEl) return;
-  if (!isArchiveAdmin(authState.user, authState.profile)) {
+  if (!isArchiveAdmin(authState.serverEnt, authState.profile, authState.quota)) {
     listEl.innerHTML = `<div class="alert">Restricted to Connect Media Solutions owner/admin accounts.</div>`;
     summaryEl?.classList.add('hidden');
     return;
@@ -3006,7 +3180,7 @@ async function loadAndRenderPdfArchive() {
 }
 
 async function openPdfArchiveModal() {
-  if (!isArchiveAdmin(authState.user, authState.profile)) {
+  if (!isArchiveAdmin(authState.serverEnt, authState.profile, authState.quota)) {
     showToast('PDF Archive is restricted to Connect Media Solutions admins');
     return;
   }
@@ -3160,11 +3334,11 @@ function closeExportModal() {
 }
 
 async function exportQuotePdf() {
-  const canProceed = await ensureQuoteQuotaAvailable('Export Quote & PDF');
-  if (!canProceed) return;
-  closeExportModal();
   const r = calculateWall(state.input, state.spares);
-  const q = calculateQuote(r, state.pricing);
+  const srv = await requestServerQuoteAndGate(r, { forExport: true, actionLabel: 'Export Quote & PDF' });
+  if (!srv?.ok) return;
+  closeExportModal();
+  const q = srv.quote;
   const effState = getEffectivePdfState();
   renderPrintQuote(r, q);
   showToast('Generating watermarked flattened PDF…');
@@ -3182,7 +3356,7 @@ async function exportQuotePdf() {
       renderSnapshotFn: effState.pricing.include3dViews ? renderSnapshotDataUrl : null,
       renderStructuralSnapshotFn: effState.pricing.includeStructural3d ? renderStructuralSnapshotDataUrl : null,
     });
-    const modeTag = state.pricing.isInternalView ? 'Internal' : 'Client';
+    const modeTag = q.isInternalView ? 'Internal' : 'Client';
     const pageCount = 1 + (effState.pricing.include3dViews ? 1 : 0) + (effState.pricing.includeStructural3d ? 1 : 0);
     const pageTag = `${pageCount}P`;
     const fname = `${safeFilenamePart(state.pricing.quoteRef)}_${modeTag}_${pageTag}_Quote.pdf`;
@@ -3198,6 +3372,9 @@ async function exportQuotePdf() {
       totalCabinets,
       totalPixels,
       estimatedSubtotal: q?.subtotal || q?.grandTotal || 0,
+      includes3d: effState.pricing.include3dViews,
+      includesStructural3d: effState.pricing.includeStructural3d,
+      sourceTab: state.activeTab || 'calc',
     });
   } catch (err) {
     console.warn('[PDF Export] Falling back to browser print preview:', err);
@@ -3207,8 +3384,9 @@ async function exportQuotePdf() {
 }
 
 async function archiveAndEmailQuotePdf() {
-  const canProceed = await ensureQuoteQuotaAvailable('Archive & Email PDF');
-  if (!canProceed) return;
+  const r = calculateWall(state.input, state.spares);
+  const srv = await requestServerQuoteAndGate(r, { forExport: true, actionLabel: 'Archive & Email PDF' });
+  if (!srv?.ok) return;
   if (!authState.user?.id) {
     showToast('Sign in to archive & email PDFs');
     openAuthModal('signin');
@@ -3220,8 +3398,7 @@ async function archiveAndEmailQuotePdf() {
     btn.disabled = true;
     btn.textContent = '⏳ Generating & Archiving…';
   }
-  const r = calculateWall(state.input, state.spares);
-  const q = calculateQuote(r, state.pricing);
+  const q = srv.quote;
   const effState = getEffectivePdfState();
   renderPrintQuote(r, q);
   showToast('Generating PDF, downloading & archiving…');
@@ -3239,7 +3416,7 @@ async function archiveAndEmailQuotePdf() {
       renderSnapshotFn: effState.pricing.include3dViews ? renderSnapshotDataUrl : null,
       renderStructuralSnapshotFn: effState.pricing.includeStructural3d ? renderStructuralSnapshotDataUrl : null,
     });
-    const modeTag = state.pricing.isInternalView ? 'Internal' : 'Client';
+    const modeTag = q.isInternalView ? 'Internal' : 'Client';
     const pageCount = 1 + (effState.pricing.include3dViews ? 1 : 0) + (effState.pricing.includeStructural3d ? 1 : 0);
     const pageTag = `${pageCount}P`;
     const fname = `${safeFilenamePart(state.pricing.quoteRef)}_${modeTag}_${pageTag}_Quote.pdf`;
@@ -3255,6 +3432,9 @@ async function archiveAndEmailQuotePdf() {
       totalCabinets,
       totalPixels,
       estimatedSubtotal: q?.subtotal || q?.grandTotal || 0,
+      includes3d: effState.pricing.include3dViews,
+      includesStructural3d: effState.pricing.includeStructural3d,
+      sourceTab: state.activeTab || 'calc',
     });
     if (res?.status === 'archived_emailed') {
       showToast(`Downloaded, archived & emailed: ${fname}`);
@@ -3278,19 +3458,19 @@ async function archiveAndEmailQuotePdf() {
 }
 
 async function openBrowserPrintPreview() {
-  const canProceed = await ensureQuoteQuotaAvailable('Export Quote & PDF');
-  if (!canProceed) return;
-  closeExportModal();
   const r = calculateWall(state.input, state.spares);
-  renderPrintQuote(r, calculateQuote(r, state.pricing));
+  const srv = await requestServerQuoteAndGate(r, { forExport: true, actionLabel: 'Export Quote & PDF' });
+  if (!srv?.ok) return;
+  closeExportModal();
+  renderPrintQuote(r, srv.quote);
   setTimeout(() => window.print(), 80);
 }
 
 async function exportQuoteHtml() {
-  const canProceed = await ensureQuoteQuotaAvailable('White-Label Quote Export');
-  if (!canProceed) return;
   const r = calculateWall(state.input, state.spares);
-  const q = calculateQuote(r, state.pricing);
+  const srv = await requestServerQuoteAndGate(r, { forExport: true, actionLabel: 'White-Label Quote Export' });
+  if (!srv?.ok) return;
+  const q = srv.quote;
   renderPrintQuote(r, q);
   const sheet = document.getElementById('print-quote-sheet');
   if (!sheet) return;
@@ -3603,7 +3783,7 @@ function renderProfileModalContents() {
   if (emailSub) emailSub.textContent = authState.user.email || 'Signed in';
 
   const statusText = authState.profile?.subscription_status || 'inactive';
-  const tierLabel = ent.isEnterprise ? 'ENTERPRISE' : ent.isAdmin ? 'ADMIN' : ent.isPro ? 'PRO' : (authState.profile?.plan_tier || 'free').toUpperCase();
+  const tierLabel = ent.hasFullAccess ? 'ENTERPRISE' : ent.isPro ? 'PRO' : (authState.profile?.plan || authState.profile?.plan_tier || 'free').toUpperCase();
   const expiryText = formatExpiryDate(authState.profile?.expires_at);
   const quotaLine = ent.hasFullAccess
     ? 'Quotations: Unlimited'
@@ -3617,19 +3797,19 @@ function renderProfileModalContents() {
       <div style="min-width:0;flex:1;">
         <div style="display:flex;align-items:center;gap:8px;">
           <strong>${esc(tierLabel)} Plan</strong>
-          <span class="badge ${ent.hasFullAccess ? 'amber' : ent.isPro ? 'green' : ''}">${esc(ent.isAdmin ? 'ADMIN' : statusText.toUpperCase())}</span>
+          <span class="badge ${ent.hasFullAccess ? 'amber' : ent.isPro ? 'green' : ''}">${esc(ent.hasFullAccess ? 'ENTERPRISE' : statusText.toUpperCase())}</span>
         </div>
         <div class="card-sub" style="margin-top:3px;">Expires: <span class="mono">${esc(expiryText)}</span></div>
         <div class="card-sub" style="margin-top:2px;"><strong>${esc(quotaLine)}</strong></div>
-        <div class="mono" style="font-size:10px;color:var(--text-muted);margin-top:4px;word-break:break-all;">id=${esc(authState.user.id)} • tier=${esc(authState.profile?.plan_tier ?? 'null')} • status=${esc(authState.profile?.subscription_status ?? 'null')} • admin=${ent.isAdmin}</div>
+        <div class="mono" style="font-size:10px;color:var(--text-muted);margin-top:4px;word-break:break-all;">id=${esc(authState.user.id)} • plan=${esc(authState.profile?.plan ?? authState.profile?.plan_tier ?? 'null')} • quotaPlan=${esc(authState.quota?.plan ?? 'null')} • admin=${ent.isAdmin}</div>
         ${diagErr ? `<div style="font-size:10px;color:var(--red);margin-top:2px;word-break:break-word;">err: ${esc(diagErr)}</div>` : ''}
       </div>
-      <span class="badge ${ent.isPro ? 'green' : 'amber'}">${ent.hasFullAccess ? 'UNLIMITED' : ent.isPro ? 'PRO' : 'FREE'}</span>
+      <span class="badge ${ent.isPro ? 'green' : 'amber'}">${ent.hasFullAccess ? 'ENTERPRISE' : ent.isPro ? 'PRO' : 'FREE'}</span>
     `;
   }
 
   if (brandBadge) {
-    brandBadge.textContent = ent.isEnterprise ? 'ENTERPRISE' : ent.isAdmin ? 'ADMIN' : 'PRO';
+    brandBadge.textContent = ent.hasFullAccess ? 'ENTERPRISE' : 'PRO';
     brandBadge.className = `badge ${ent.hasFullAccess ? 'amber' : ent.isPro ? 'green' : ''}`;
   }
   brandLocked?.classList.toggle('hidden', ent.isPro);
@@ -3660,18 +3840,19 @@ async function openProfileModal() {
 
   // Re-verify session + user + profile silently when opening modal so stale state self-heals
   const seq = ++sessionReqSeq;
-  const { user, profile } = await refreshAuthSession();
+  const { user, profile, quota } = await refreshAuthSession();
   if (seq !== sessionReqSeq) return;
   if (user) {
     authState.user = user;
     authState.profile = profile;
+    if (quota) authState.quota = quota;
+    await applyServerEntitlements();
     syncEntitlementUI();
     renderActiveTab();
   }
   renderProfileModalContents();
 
   if (getEnt().isPro && authState.user) {
-    await refreshMonthlyQuota();
     const { projects } = await listSavedProjects(authState.user.id);
     if (seq !== sessionReqSeq) return;
     authState.savedProjects = projects;
@@ -3684,10 +3865,21 @@ function closeProfileModal() {
 }
 
 async function handleSaveCurrentProject() {
-  const canProceed = await ensureQuoteQuotaAvailable('Save Project to Cloud');
-  if (!canProceed) return;
-  if (!authState.user) {
-    openAuthModal('signin');
+  const gate = await verifyFeatureAccessOnServer('save_project');
+  if (gate.entitlements) {
+    authState.serverEnt = gate.entitlements;
+    syncEntitlementUI();
+  }
+  if (!gate.allowed) {
+    if (gate.code === 'QUOTA_EXCEEDED') {
+      openUpgradeModal('Monthly Pro limit reached (20/20 quotations). Upgrade to Enterprise for unlimited access');
+      return;
+    }
+    if (!authState.user) {
+      openAuthModal('signin');
+      return;
+    }
+    openUpgradeModal('Save Project to Cloud');
     return;
   }
   const projectName = state.input.buildName?.trim() || `${state.pricing.clientName || 'LED Wall'} (${state.input.pitchId})`;
@@ -3710,35 +3902,59 @@ async function handleSaveCurrentProject() {
 
 async function handleSessionChange(session) {
   const seq = ++sessionReqSeq;
+  const prevUserId = authState.user?.id || null;
   const sessionUser = session?.user || null;
   authState.user = sessionUser;
   if (!sessionUser?.id) {
+    clearCachedPlanState();
     authState.profile = null;
+    authState.quota = null;
+    authState.serverEnt = null;
+    authState.ratePresets = [];
+    authState.serverQuote = null;
     authState.savedProjects = [];
     authState.activeTeamPreset = '';
     authState.monthlyQuota = { used: 0, limit: 0, remaining: 0, unlimited: false, allowed: false, source: 'signed_out', loaded: true };
     syncEntitlementUI();
     renderAuthDiagnostics();
-    if (state.activeTab === 'view3d' || state.activeTab === 'studio') {
-      switchTab('calc', { silentRedirect: true });
-      return;
-    }
     renderActiveTab();
     return;
   }
 
-  // Strictly fetch profiles using session.user.id via .eq('id', session.user.id).maybeSingle()
-  // and await completion BEFORE rendering any gated locks/badges.
-  const [{ profile }] = await Promise.all([
-    fetchUserProfile(sessionUser.id),
+  // Never let a previous user's cached plan state leak across account switches
+  if (prevUserId && prevUserId !== sessionUser.id) {
+    clearCachedPlanState();
+    authState.profile = null;
+    authState.quota = null;
+    authState.serverEnt = null;
+    authState.ratePresets = [];
+    authState.serverQuote = null;
+  }
+
+  // Fetch profile (id -> email fallback) and get_quotation_quota RPC immediately after session loads
+  const [{ profile }, { quota }] = await Promise.all([
+    fetchUserProfile(sessionUser.id, sessionUser.email || ''),
+    fetchQuotationQuota(),
     checkCurrentAuthUser(),
   ]);
   if (seq !== sessionReqSeq) return;
   authState.profile = profile;
+  authState.quota = quota;
+
+  await applyServerEntitlements();
+  if (seq !== sessionReqSeq) return;
 
   const ent = getEnt();
-  await refreshMonthlyQuota();
-  if (seq !== sessionReqSeq) return;
+  if (!authState.serverEnt && !authState.quota) {
+    await refreshMonthlyQuota();
+    if (seq !== sessionReqSeq) return;
+  }
+  if (ent.isPro && (!state.pricing.costPerSqFtInr || state.pricing.costPerSqFtInr <= 0)) {
+    const activePitch = PIXEL_PITCHES.find((p) => p.id === state.input.pitchId);
+    if (activePitch) {
+      syncSuggestedRateFromServer(activePitch.pitchMm, state.input.env).catch(() => {});
+    }
+  }
 
   syncEntitlementUI();
   if (!document.getElementById('profile-modal')?.classList.contains('hidden')) {
@@ -3747,7 +3963,7 @@ async function handleSessionChange(session) {
     renderAuthDiagnostics();
   }
 
-  if (!ent.hasFullAccess && (state.activeTab === 'view3d' || state.activeTab === 'studio')) {
+  if (ent.isStrictPro && (state.activeTab === 'view3d' || state.activeTab === 'studio')) {
     switchTab('calc', { silentRedirect: true });
     return;
   }
@@ -3901,8 +4117,20 @@ function init() {
     openUpgradeModal('Pro Plan Features');
   });
   document.getElementById('btn-signout')?.addEventListener('click', async () => {
+    clearCachedPlanState();
+    authState.user = null;
+    authState.profile = null;
+    authState.quota = null;
+    authState.serverEnt = null;
+    authState.ratePresets = [];
+    authState.serverQuote = null;
+    authState.savedProjects = [];
+    authState.activeTeamPreset = '';
+    authState.monthlyQuota = { used: 0, limit: 0, remaining: 0, unlimited: false, allowed: false, source: 'signed_out', loaded: true };
+    syncEntitlementUI();
     await signOutUser();
     closeProfileModal();
+    renderActiveTab();
     showToast('Signed out');
   });
 

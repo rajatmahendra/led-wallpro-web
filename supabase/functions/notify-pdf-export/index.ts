@@ -15,11 +15,24 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-};
+const ALLOWED_EXACT_ORIGINS = new Set([
+  'https://calc.connectmediasolutions.in',
+  'https://connectmediasolutions.in',
+]);
+
+function buildCorsHeaders(req: Request): Record<string, string> {
+  const origin = req.headers.get('Origin') || '';
+  const isAllowed =
+    ALLOWED_EXACT_ORIGINS.has(origin) ||
+    /^https:\/\/[a-z0-9-]+\.run\.app$/i.test(origin) ||
+    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+  return {
+    'Access-Control-Allow-Origin': isAllowed ? origin : 'https://calc.connectmediasolutions.in',
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    Vary: 'Origin',
+  };
+}
 
 const ARCHIVE_BUCKET = 'client-spec-pdfs';
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024; // 8 MB safe email attachment limit
@@ -58,10 +71,10 @@ function evaluateProfileAccess(
   return { isAdmin, isEnterprise, isUnlimited, isProActive, tier };
 }
 
-function jsonResponse(body: Record<string, unknown>, status = 200) {
+function jsonResponse(req: Request, body: Record<string, unknown>, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+    headers: { ...buildCorsHeaders(req), 'Content-Type': 'application/json' },
   });
 }
 
@@ -86,10 +99,10 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: CORS_HEADERS });
+    return new Response('ok', { headers: buildCorsHeaders(req) });
   }
   if (req.method !== 'POST') {
-    return jsonResponse({ ok: false, error: 'Method not allowed' }, 405);
+    return jsonResponse(req, { ok: false, error: 'Method not allowed' }, 405);
   }
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
@@ -100,12 +113,12 @@ Deno.serve(async (req: Request) => {
   const fromEmail = Deno.env.get('RESEND_FROM_EMAIL') || 'LED WallPro <onboarding@resend.dev>';
 
   if (!supabaseUrl || !anonKey || !serviceRoleKey) {
-    return jsonResponse({ ok: false, error: 'Server configuration incomplete' }, 500);
+    return jsonResponse(req, { ok: false, error: 'Server configuration incomplete' }, 500);
   }
 
   const authHeader = req.headers.get('Authorization') ?? '';
   if (!authHeader.startsWith('Bearer ')) {
-    return jsonResponse({ ok: false, error: 'Missing Authorization bearer token' }, 401);
+    return jsonResponse(req, { ok: false, error: 'Missing Authorization bearer token' }, 401);
   }
 
   // 1. Verify caller JWT using user-scoped client
@@ -114,7 +127,7 @@ Deno.serve(async (req: Request) => {
   });
   const { data: userData, error: userErr } = await userClient.auth.getUser();
   if (userErr || !userData?.user) {
-    return jsonResponse({ ok: false, error: 'Invalid or expired JWT' }, 401);
+    return jsonResponse(req, { ok: false, error: 'Invalid or expired JWT' }, 401);
   }
   const caller = userData.user;
 
@@ -123,6 +136,9 @@ Deno.serve(async (req: Request) => {
     storagePath?: string;
     projectName?: string;
     clientName?: string;
+    includes3d?: boolean;
+    includesStructural3d?: boolean;
+    sourceTab?: string;
     totals?: {
       totalCabinets?: number;
       totalPixels?: number;
@@ -132,7 +148,7 @@ Deno.serve(async (req: Request) => {
   try {
     body = await req.json();
   } catch {
-    return jsonResponse({ ok: false, error: 'Invalid JSON payload' }, 400);
+    return jsonResponse(req, { ok: false, error: 'Invalid JSON payload' }, 400);
   }
 
   const exportId = String(body.exportId || '').trim();
@@ -144,7 +160,7 @@ Deno.serve(async (req: Request) => {
   const estimatedSubtotal = Math.max(0, Number(body.totals?.estimatedSubtotal) || 0);
 
   if (!exportId || !storagePath) {
-    return jsonResponse({ ok: false, error: 'exportId and storagePath are required' }, 400);
+    return jsonResponse(req, { ok: false, error: 'exportId and storagePath are required' }, 400);
   }
   // Prevent path traversal and enforce caller owns this storage prefix
   if (
@@ -153,7 +169,7 @@ Deno.serve(async (req: Request) => {
     !storagePath.startsWith(`${caller.id}/`) ||
     !storagePath.endsWith('.pdf')
   ) {
-    return jsonResponse({ ok: false, error: 'Forbidden storagePath' }, 403);
+    return jsonResponse(req, { ok: false, error: 'Forbidden storagePath' }, 403);
   }
 
   // 2. Service-role client — only used after caller JWT & path prefix verification
@@ -169,6 +185,7 @@ Deno.serve(async (req: Request) => {
   const access = evaluateProfileAccess(profileRow, caller.email);
   if (!access.isUnlimited && !access.isProActive) {
     return jsonResponse(
+      req,
       { ok: false, code: 'PLAN_REQUIRED', error: 'Active Pro or Enterprise plan required to export quotations.' },
       403,
     );
@@ -193,7 +210,7 @@ Deno.serve(async (req: Request) => {
       .order('id', { ascending: true });
 
     if (countErr) {
-      return jsonResponse({ ok: false, error: 'Could not verify monthly quotation quota' }, 500);
+      return jsonResponse(req, { ok: false, error: 'Could not verify monthly quotation quota' }, 500);
     }
 
     const rows = Array.isArray(monthRows) ? monthRows : [];
@@ -210,6 +227,7 @@ Deno.serve(async (req: Request) => {
 
     if (overLimit) {
       return jsonResponse(
+        req,
         {
           ok: false,
           code: 'QUOTA_EXCEEDED',
@@ -223,18 +241,41 @@ Deno.serve(async (req: Request) => {
     }
   }
 
+  const includes3d = Boolean(body.includes3d);
+  const includesStructural3d = Boolean(body.includesStructural3d);
+  const sourceTab = String(body.sourceTab || 'calc').trim().toLowerCase();
+
+  if (!access.isUnlimited && (includes3d || includesStructural3d || sourceTab === 'studio' || sourceTab === 'view3d')) {
+    return jsonResponse(
+      req,
+      {
+        ok: false,
+        code: 'ENTERPRISE_REQUIRED',
+        error: '3D View, Studio, Structural 3D & 2-Page PDF (w/ 3D) require Enterprise or Admin access.',
+      },
+      403,
+    );
+  }
+
   // Confirm DB record exists, belongs to caller, and matches storagePath
   const { data: exportRow, error: rowErr } = await adminClient
     .from('client_pdf_exports')
-    .select('id, user_id, storage_path, project_name, client_name')
+    .select('id, user_id, room_config_id, storage_path, project_name, client_name')
     .eq('id', exportId)
     .maybeSingle();
 
   if (rowErr || !exportRow) {
-    return jsonResponse({ ok: false, error: 'Export record not found' }, 404);
+    return jsonResponse(req, { ok: false, error: 'Export record not found' }, 404);
   }
   if (exportRow.user_id !== caller.id || exportRow.storage_path !== storagePath) {
-    return jsonResponse({ ok: false, error: 'Export ownership mismatch' }, 403);
+    return jsonResponse(req, { ok: false, error: 'Export ownership mismatch' }, 403);
+  }
+  if (!access.isUnlimited && exportRow.room_config_id) {
+    return jsonResponse(
+      req,
+      { ok: false, code: 'ENTERPRISE_REQUIRED', error: 'Studio room configuration exports require Enterprise or Admin access.' },
+      403,
+    );
   }
 
   if (!resendApiKey) {
@@ -242,7 +283,7 @@ Deno.serve(async (req: Request) => {
       .from('client_pdf_exports')
       .update({ email_status: 'queued' })
       .eq('id', exportId);
-    return jsonResponse({ ok: false, emailStatus: 'queued', error: 'RESEND_API_KEY not configured' }, 503);
+    return jsonResponse(req, { ok: false, emailStatus: 'queued', error: 'RESEND_API_KEY not configured' }, 503);
   }
 
   // 3. Create 24-hour signed link & optionally attach PDF if within 8 MB
@@ -320,7 +361,7 @@ Deno.serve(async (req: Request) => {
         .from('client_pdf_exports')
         .update({ email_status: 'failed' })
         .eq('id', exportId);
-      return jsonResponse({ ok: false, emailStatus: 'failed', error: `Email provider error: ${errText}` }, 502);
+      return jsonResponse(req, { ok: false, emailStatus: 'failed', error: `Email provider error: ${errText}` }, 502);
     }
 
     await adminClient
@@ -328,7 +369,7 @@ Deno.serve(async (req: Request) => {
       .update({ email_status: 'emailed' })
       .eq('id', exportId);
 
-    return jsonResponse({
+    return jsonResponse(req, {
       ok: true,
       emailStatus: 'emailed',
       attached: attachments.length > 0,
@@ -339,6 +380,6 @@ Deno.serve(async (req: Request) => {
       .from('client_pdf_exports')
       .update({ email_status: 'failed' })
       .eq('id', exportId);
-    return jsonResponse({ ok: false, emailStatus: 'failed', error: String(err).slice(0, 200) }, 502);
+    return jsonResponse(req, { ok: false, emailStatus: 'failed', error: String(err).slice(0, 200) }, 502);
   }
 });

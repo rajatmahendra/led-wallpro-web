@@ -9,24 +9,17 @@ export const PDF_ARCHIVE_BUCKET = 'client-spec-pdfs';
 export const PDF_EXPORTS_TABLE = 'client_pdf_exports';
 export const NOTIFY_FUNCTION_NAME = 'notify-pdf-export';
 
-const OWNER_ADMIN_EMAILS = new Set([
-  'info@connectmediasolutions.in',
-  'rajat.mahendra4u@gmail.com',
-]);
-
 /**
- * Checks whether the signed-in user should see the Connect Media Solutions PDF Archive view.
- * NOTE: Real access control is enforced server-side via Postgres RLS & Storage policies.
+ * Checks whether the signed-in user should see the Connect Media Solutions PDF Archive UI.
+ * NOTE: Hardcoded owner emails are intentionally omitted from frontend code.
+ * Real access control is enforced server-side via `get_my_entitlements()` RPC, Postgres RLS & Storage policies.
  */
-export function isArchiveAdmin(user, profile) {
-  if (!user?.id) return false;
+export function isArchiveAdmin(serverEntOrUser, profile, quota = null) {
+  if (serverEntOrUser?.canViewPdfArchive === true || serverEntOrUser?.isAdmin === true || serverEntOrUser?.is_admin === true) return true;
+  if (quota?.is_admin === true || quota?.isAdmin === true) return true;
   if (profile?.is_admin === true) return true;
   const profileRole = String(profile?.role || '').trim().toLowerCase();
-  if (profileRole === 'admin' || profileRole === 'owner') return true;
-  const appRole = String(user?.app_metadata?.role || '').trim().toLowerCase();
-  if (appRole === 'admin' || appRole === 'owner') return true;
-  const email = String(user?.email || '').trim().toLowerCase();
-  return OWNER_ADMIN_EMAILS.has(email);
+  return profileRole === 'admin' || profileRole === 'owner';
 }
 
 /**
@@ -73,6 +66,9 @@ export async function archiveAndNotifyClientPdf({
   totalCabinets = 0,
   totalPixels = 0,
   estimatedSubtotal = 0,
+  includes3d = false,
+  includesStructural3d = false,
+  sourceTab = 'calc',
 }) {
   if (!(pdfBlob instanceof Blob) || pdfBlob.size === 0) {
     return {
@@ -200,6 +196,9 @@ export async function archiveAndNotifyClientPdf({
         storagePath,
         projectName: safeProject,
         clientName: safeClient,
+        includes3d: Boolean(includes3d),
+        includesStructural3d: Boolean(includesStructural3d),
+        sourceTab: String(sourceTab || 'calc'),
         totals,
       },
     });

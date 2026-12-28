@@ -47,24 +47,12 @@ export function formatMoney(amount, currency) {
   return '₹' + safe.toLocaleString('en-IN');
 }
 
-export function suggestCostPerSqFtInr(pitchMm, env) {
-  if (env === 'INDOOR') {
-    if (pitchMm <= 1.0) return 19500;
-    if (pitchMm <= 1.3) return 13500;
-    if (pitchMm <= 1.6) return 9800;
-    if (pitchMm <= 1.9) return 7200;
-    if (pitchMm <= 2.1) return 6100;
-    if (pitchMm <= 2.6) return 4600;
-    if (pitchMm <= 3.1) return 3900;
-    return 3400;
-  }
-  if (pitchMm <= 2.6) return 7400;
-  if (pitchMm <= 3.2) return 6400;
-  if (pitchMm <= 4.1) return 5200;
-  if (pitchMm <= 5.1) return 4400;
-  if (pitchMm <= 6.8) return 3600;
-  if (pitchMm <= 8.2) return 3100;
-  return 2650;
+/**
+ * Proprietary base cost/sq.ft rate tiers live strictly in protected Supabase table
+ * `public.wallpro_pitch_rates` and are retrieved via Edge Function `calculate-quote`.
+ */
+export function suggestCostPerSqFtInr() {
+  return 0;
 }
 
 export function convertLength(val, fromKey, toKey) {

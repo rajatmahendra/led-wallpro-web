@@ -12,16 +12,26 @@ export const PRO_PRICING = {
 };
 
 export const PRO_MONTHLY_QUOTE_LIMIT = 20;
-
-const CMS_OWNER_EMAILS = new Set([
-  'info@connectmediasolutions.in',
-  'rajat.mahendra4u@gmail.com',
-]);
+export const CALCULATE_FUNCTION_NAME = 'calculate-quote';
 
 const PROFILE_COLUMNS = 'plan_tier, subscription_status, expires_at, company_name, company_gst, logo_url';
+const PROFILE_FULL_COLUMNS = `plan, ${PROFILE_COLUMNS}, role, is_admin, email`;
+const PROFILE_ADMIN_PLAN_COLUMNS = `plan, ${PROFILE_COLUMNS}, role, is_admin`;
 const PROFILE_ADMIN_COLUMNS = `${PROFILE_COLUMNS}, role, is_admin`;
+const PROFILE_PLAN_ONLY_ADMIN_COLUMNS = `plan, subscription_status, expires_at, company_name, company_gst, logo_url, role, is_admin`;
 const PROFILE_ROLE_ONLY_COLUMNS = `${PROFILE_COLUMNS}, role`;
 const PROFILE_CORE_COLUMNS = 'plan_tier, subscription_status, expires_at';
+const PROFILE_MIN_PLAN_COLUMNS = 'plan, is_admin';
+const PROFILE_SELECT_VARIANTS = [
+  PROFILE_FULL_COLUMNS,
+  PROFILE_ADMIN_PLAN_COLUMNS,
+  PROFILE_ADMIN_COLUMNS,
+  PROFILE_PLAN_ONLY_ADMIN_COLUMNS,
+  PROFILE_ROLE_ONLY_COLUMNS,
+  PROFILE_COLUMNS,
+  PROFILE_CORE_COLUMNS,
+  PROFILE_MIN_PLAN_COLUMNS,
+];
 
 let supabaseClient = null;
 let authSubscription = null;
@@ -44,17 +54,22 @@ export const authDiagnostics = {
   profileStatus: 'pending',
   profileError: null,
   profileRowFound: false,
+  rawPlan: null,
   rawPlanTier: null,
   rawSubscriptionStatus: null,
   rawExpiresAt: null,
   parsedExpiresIso: null,
   expiresMs: null,
   nowMs: null,
+  quotaStatus: 'pending',
+  quotaPlan: null,
+  quotaIsAdmin: false,
   isSubscriptionActive: false,
   isPro: false,
   isEnterprise: false,
   isAdmin: false,
   hasFullAccess: false,
+  isStrictPro: false,
 };
 
 function maskUserId(id) {
@@ -142,19 +157,21 @@ export function isSubscriptionActive(profile) {
 }
 
 /**
- * Strictly computes Pro entitlement (`pro` or `enterprise` tier with active unexpired subscription).
+ * Strictly computes Pro entitlement (`pro` or `enterprise` tier with active unexpired subscription,
+ * or explicit `plan === 'enterprise'` / `plan_tier === 'enterprise'`).
  */
 export function isPro(profile) {
-  const tier = String(profile?.plan_tier || '').trim().toLowerCase();
-  return isSubscriptionActive(profile) && ['pro', 'enterprise'].includes(tier);
+  const tier = String(profile?.plan || profile?.plan_tier || '').trim().toLowerCase();
+  if (tier === 'enterprise') return true;
+  return isSubscriptionActive(profile) && tier === 'pro';
 }
 
 /**
- * Strictly computes Enterprise entitlement (`enterprise` tier with active unexpired subscription).
+ * Computes Enterprise entitlement (`plan === 'enterprise'` or `plan_tier === 'enterprise'`).
  */
 export function isEnterprise(profile) {
-  const tier = String(profile?.plan_tier || '').trim().toLowerCase();
-  return isSubscriptionActive(profile) && tier === 'enterprise';
+  const tier = String(profile?.plan || profile?.plan_tier || '').trim().toLowerCase();
+  return tier === 'enterprise';
 }
 
 /**
@@ -172,64 +189,249 @@ export function isPaid(profile) {
 }
 
 /**
- * Determines whether a user/profile has admin/owner privileges.
+ * Reads DB/server-verified admin flag from profile, quota RPC, or server entitlements.
+ * No hardcoded admin emails exist in frontend code.
  */
-export function isAdminUser(profile, user = null) {
+export function isAdminUser(profile, serverEntOrQuota = null, quota = null) {
+  const q = quota || ((serverEntOrQuota && serverEntOrQuota.serverVerified !== true) ? serverEntOrQuota : null);
+  const s = (serverEntOrQuota && serverEntOrQuota.serverVerified === true) ? serverEntOrQuota : null;
   if (profile?.is_admin === true) return true;
+  if (q?.is_admin === true || q?.isAdmin === true) return true;
+  if (s?.isAdmin === true || s?.is_admin === true) return true;
   const role = String(profile?.role || '').trim().toLowerCase();
   if (role === 'admin' || role === 'owner') return true;
-  const appRole = String(user?.app_metadata?.role || '').trim().toLowerCase();
-  if (appRole === 'admin' || appRole === 'owner') return true;
-  const email = String(user?.email || '').trim().toLowerCase();
-  if (email && CMS_OWNER_EMAILS.has(email)) return true;
   return false;
 }
 
 /**
- * Returns full derived entitlement flags for a profile row (and optional auth user).
- * - Enterprise (active unexpired) OR Admin (`is_admin === true`, owner/admin role) => unlimited full access
- * - Pro (active unexpired, non-admin) => limited to 20 quotations / calendar month; no 3D/Studio/Structural 3D
+ * Normalizes a response from `supabase.rpc('get_quotation_quota')`.
+ * Handles both JSON object and single-row array RPC return shapes.
  */
-export function getEntitlements(profile, user = null) {
-  const active = isSubscriptionActive(profile);
-  const rawTier = String(profile?.plan_tier || 'free').trim().toLowerCase();
-  const tier = active ? rawTier : 'free';
-  const admin = isAdminUser(profile, user);
-  const enterprise = active && tier === 'enterprise';
-  const fullAccess = enterprise || admin;
-  const pro = fullAccess || (active && tier === 'pro');
+function normalizeQuotaResponse(raw) {
+  const row = Array.isArray(raw) ? raw[0] : raw;
+  if (!row || typeof row !== 'object') return null;
+  const rawPlan = String(row.plan ?? row.plan_tier ?? row.tier ?? '').trim().toLowerCase();
+  const isAdmin = row.is_admin === true || row.isAdmin === true;
+  const isEnterprisePlan = rawPlan === 'enterprise' || row.is_enterprise === true || row.isEnterprise === true;
+  const unlimited = Boolean(row.unlimited === true || isAdmin || isEnterprisePlan);
+  const limitRaw = row.limit ?? row.monthly_limit ?? row.monthly_quote_limit;
+  const limit = unlimited ? null : (limitRaw == null ? (rawPlan === 'pro' ? PRO_MONTHLY_QUOTE_LIMIT : 0) : Number(limitRaw));
+  const used = Math.max(0, Number(row.used ?? row.monthly_quote_used ?? row.count ?? 0));
+  const remRaw = row.remaining ?? row.monthly_quote_remaining;
+  const remaining = unlimited ? null : Math.max(0, Number(remRaw ?? Math.max(0, (limit || 0) - used)));
   return {
-    isSubscriptionActive: active,
-    isPro: pro,
-    isPaid: pro,
-    isEnterprise: enterprise,
-    isAdmin: admin,
-    hasFullAccess: fullAccess,
-    isUnlimited: fullAccess,
-    canAccess3D: fullAccess,
-    canAccessStudio: fullAccess,
-    canAccessStructural3D: fullAccess,
-    monthlyQuoteLimit: fullAccess ? null : (pro ? PRO_MONTHLY_QUOTE_LIMIT : 0),
-    planTier: enterprise ? 'enterprise' : (admin ? 'admin' : tier),
+    plan: rawPlan || (isEnterprisePlan ? 'enterprise' : ''),
+    plan_tier: String(row.plan_tier ?? row.plan ?? '').trim().toLowerCase(),
+    is_admin: isAdmin,
+    is_enterprise: isEnterprisePlan,
+    used,
+    limit,
+    remaining,
+    unlimited,
+    allowed: unlimited ? true : Boolean(row.allowed ?? (limit > 0 && used < limit)),
+    source: 'get_quotation_quota',
+    raw: row,
   };
 }
 
-function recordEntitlementDiagnostics(profile, user = null) {
+/**
+ * Normalizes server-verified entitlements returned by `get_my_entitlements()` RPC or `calculate-quote` Edge Function.
+ */
+function normalizeServerEntitlements(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const rawPlan = String(raw.plan ?? raw.plan_tier ?? raw.planTier ?? '').trim().toLowerCase();
+  const isAdmin = Boolean(raw.is_admin ?? raw.isAdmin);
+  const isEnterpriseFlag = Boolean(raw.is_enterprise ?? raw.isEnterprise ?? rawPlan === 'enterprise');
+  const hasFullAccess = Boolean(raw.has_full_access ?? raw.hasFullAccess ?? (isEnterpriseFlag || isAdmin));
+  const isProFlag = Boolean(raw.is_pro ?? raw.isPro ?? hasFullAccess ?? rawPlan === 'pro');
+  const isSubscriptionActiveFlag = Boolean(raw.is_subscription_active ?? raw.isSubscriptionActive);
+  const limitRaw = raw.monthly_quote_limit ?? raw.monthlyQuoteLimit;
+  const limit = hasFullAccess ? null : (limitRaw == null ? (isProFlag ? PRO_MONTHLY_QUOTE_LIMIT : 0) : Number(limitRaw));
+  const used = Math.max(0, Number(raw.monthly_quote_used ?? raw.monthlyQuoteUsed ?? 0));
+  const remRaw = raw.monthly_quote_remaining ?? raw.monthlyQuoteRemaining;
+  const remaining = hasFullAccess ? null : Math.max(0, Number(remRaw ?? Math.max(0, (limit || 0) - used)));
+  const isStrictPro = !hasFullAccess && !isAdmin && isProFlag;
+  return {
+    isSubscriptionActive: isSubscriptionActiveFlag,
+    isPro: isProFlag,
+    isPaid: isProFlag,
+    isEnterprise: isEnterpriseFlag || hasFullAccess,
+    isAdmin,
+    hasFullAccess,
+    isUnlimited: hasFullAccess,
+    isStrictPro,
+    canAccess3D: !isStrictPro,
+    canAccessStudio: !isStrictPro,
+    canAccessStructural3D: !isStrictPro,
+    canViewPdfArchive: Boolean(raw.can_view_pdf_archive ?? raw.canViewPdfArchive ?? isAdmin),
+    monthlyQuoteLimit: limit,
+    monthlyQuoteUsed: used,
+    monthlyQuoteRemaining: remaining,
+    quotaAllowed: hasFullAccess ? true : Boolean(raw.quota_allowed ?? raw.quotaAllowed ?? (isProFlag && used < (limit || 0))),
+    plan: hasFullAccess ? 'enterprise' : (rawPlan || (isProFlag ? 'pro' : 'free')),
+    planTier: hasFullAccess ? 'enterprise' : (rawPlan || (isProFlag ? 'pro' : 'free')),
+    serverVerified: true,
+  };
+}
+
+/**
+ * Resolves effective entitlement flags from profile, `get_quotation_quota()` RPC, and optional server entitlements.
+ * Grants full Enterprise/Admin access whenever ANY of:
+ *   profile.is_admin === true
+ *   profile.plan === 'enterprise' (or plan_tier === 'enterprise')
+ *   quota.is_admin === true
+ *   quota.plan === 'enterprise'
+ * Only marks `isStrictPro = true` (hiding 3D tab, Studio tab, and Structural 3D section)
+ * when the resolved user is strictly 'pro' with is_admin === false.
+ */
+export function resolveEntitlements(profile, quota = null, serverEnt = null) {
+  const profilePlan = String(profile?.plan || profile?.plan_tier || '').trim().toLowerCase();
+  const quotaPlan = String(quota?.plan || quota?.plan_tier || '').trim().toLowerCase();
+  const serverPlan = String(serverEnt?.plan || serverEnt?.planTier || serverEnt?.plan_tier || '').trim().toLowerCase();
+
+  const activeSub = isSubscriptionActive(profile) || Boolean(serverEnt?.isSubscriptionActive);
+  const role = String(profile?.role || '').trim().toLowerCase();
+
+  const admin = Boolean(
+    profile?.is_admin === true ||
+    quota?.is_admin === true ||
+    serverEnt?.isAdmin === true ||
+    serverEnt?.is_admin === true ||
+    role === 'admin' ||
+    role === 'owner'
+  );
+  const enterprise = Boolean(
+    profilePlan === 'enterprise' ||
+    quotaPlan === 'enterprise' ||
+    serverPlan === 'enterprise' ||
+    quota?.is_enterprise === true ||
+    serverEnt?.isEnterprise === true ||
+    serverEnt?.is_enterprise === true
+  );
+  const fullAccess = Boolean(
+    admin ||
+    enterprise ||
+    quota?.unlimited === true ||
+    serverEnt?.hasFullAccess === true ||
+    serverEnt?.isUnlimited === true
+  );
+
+  // Determine whether resolved plan is strictly 'pro'
+  const rawResolvedPlan = fullAccess
+    ? 'enterprise'
+    : (quotaPlan === 'pro' || profilePlan === 'pro' || serverPlan === 'pro' || serverEnt?.isPro === true)
+      ? 'pro'
+      : (quotaPlan || profilePlan || serverPlan || 'free');
+
+  const pro = fullAccess || (rawResolvedPlan === 'pro' && (activeSub || quotaPlan === 'pro' || serverEnt?.isPro === true || profile?.plan === 'pro'));
+  const isStrictPro = Boolean(!fullAccess && !admin && pro && rawResolvedPlan === 'pro');
+
+  const limit = fullAccess
+    ? null
+    : (quota?.limit != null ? Number(quota.limit) : (serverEnt?.monthlyQuoteLimit != null ? Number(serverEnt.monthlyQuoteLimit) : (pro ? PRO_MONTHLY_QUOTE_LIMIT : 0)));
+  const used = Math.max(0, Number(quota?.used ?? serverEnt?.monthlyQuoteUsed ?? 0));
+  const remaining = fullAccess
+    ? null
+    : Math.max(0, Number(quota?.remaining ?? serverEnt?.monthlyQuoteRemaining ?? Math.max(0, (limit || 0) - used)));
+
+  return {
+    isSubscriptionActive: activeSub || fullAccess,
+    isPro: pro,
+    isPaid: pro,
+    isEnterprise: enterprise || fullAccess,
+    isAdmin: admin,
+    hasFullAccess: fullAccess,
+    isUnlimited: fullAccess,
+    isStrictPro,
+    canAccess3D: !isStrictPro,
+    canAccessStudio: !isStrictPro,
+    canAccessStructural3D: !isStrictPro,
+    canViewPdfArchive: Boolean(admin || serverEnt?.canViewPdfArchive === true),
+    monthlyQuoteLimit: limit,
+    monthlyQuoteUsed: used,
+    monthlyQuoteRemaining: remaining,
+    quotaAllowed: fullAccess ? true : Boolean(quota?.allowed ?? serverEnt?.quotaAllowed ?? (pro && used < (limit || 0))),
+    plan: fullAccess ? 'enterprise' : (pro ? 'pro' : 'free'),
+    planTier: fullAccess ? 'enterprise' : (pro ? 'pro' : 'free'),
+    serverVerified: Boolean(serverEnt?.serverVerified === true || quota?.source === 'get_quotation_quota'),
+  };
+}
+
+/**
+ * Returns derived entitlement flags, merging profile, server entitlements, and optional quota RPC result.
+ */
+export function getEntitlements(profile, serverEntOrQuota = null, quota = null) {
+  const isServerEntObj = Boolean(serverEntOrQuota && serverEntOrQuota.serverVerified === true);
+  const sEnt = isServerEntObj ? serverEntOrQuota : null;
+  const qObj = quota || (!isServerEntObj && serverEntOrQuota?.source === 'get_quotation_quota' ? serverEntOrQuota : null);
+  return resolveEntitlements(profile, qObj, sEnt);
+}
+
+function recordEntitlementDiagnostics(profile, serverEnt = null, quota = null) {
   const nowMs = Date.now();
   const expiryMs = parseSupabaseTimestamp(profile?.expires_at);
-  const ent = getEntitlements(profile, user);
+  const ent = getEntitlements(profile, serverEnt, quota);
+  authDiagnostics.rawPlan = profile?.plan ?? null;
   authDiagnostics.rawPlanTier = profile?.plan_tier ?? null;
   authDiagnostics.rawSubscriptionStatus = profile?.subscription_status ?? null;
   authDiagnostics.rawExpiresAt = profile?.expires_at ?? null;
-  authDiagnostics.expiresMs = Number.isFinite(expiryMs) ? expiryMs : null;
   authDiagnostics.parsedExpiresIso = Number.isFinite(expiryMs) ? new Date(expiryMs).toISOString() : (profile?.expires_at ? 'INVALID_DATE' : null);
   authDiagnostics.nowMs = nowMs;
+  if (quota) {
+    authDiagnostics.quotaStatus = 'ok';
+    authDiagnostics.quotaPlan = quota.plan || quota.plan_tier || null;
+    authDiagnostics.quotaIsAdmin = quota.is_admin === true;
+  }
   authDiagnostics.isSubscriptionActive = ent.isSubscriptionActive;
   authDiagnostics.isPro = ent.isPro;
   authDiagnostics.isEnterprise = ent.isEnterprise;
   authDiagnostics.isAdmin = ent.isAdmin;
   authDiagnostics.hasFullAccess = ent.hasFullAccess;
+  authDiagnostics.isStrictPro = ent.isStrictPro;
   authDiagnostics.lastCheckedAt = new Date(nowMs).toISOString();
+}
+
+/**
+ * Clears all cached plan/quota/profile diagnostics and any browser-stored plan keys on sign-out.
+ */
+export function clearCachedPlanState() {
+  authDiagnostics.userId = null;
+  authDiagnostics.maskedUserId = 'none';
+  authDiagnostics.profileStatus = 'signed_out';
+  authDiagnostics.profileError = null;
+  authDiagnostics.profileRowFound = false;
+  authDiagnostics.rawPlan = null;
+  authDiagnostics.rawPlanTier = null;
+  authDiagnostics.rawSubscriptionStatus = null;
+  authDiagnostics.rawExpiresAt = null;
+  authDiagnostics.parsedExpiresIso = null;
+  authDiagnostics.expiresMs = null;
+  authDiagnostics.quotaStatus = 'signed_out';
+  authDiagnostics.quotaPlan = null;
+  authDiagnostics.quotaIsAdmin = false;
+  authDiagnostics.isSubscriptionActive = false;
+  authDiagnostics.isPro = false;
+  authDiagnostics.isEnterprise = false;
+  authDiagnostics.isAdmin = false;
+  authDiagnostics.hasFullAccess = false;
+  authDiagnostics.isStrictPro = false;
+  authDiagnostics.lastCheckedAt = new Date().toISOString();
+
+  // Remove any legacy cached plan/entitlement keys without disturbing user calculator dimensions
+  const matchRe = /(^|_|-)(plan|entitle|quota|profile|wallpro_tier|cms_plan)/i;
+  for (const store of [globalThis?.localStorage, globalThis?.sessionStorage]) {
+    if (!store) continue;
+    try {
+      const toRemove = [];
+      for (let i = 0; i < store.length; i++) {
+        const key = store.key(i);
+        if (key && matchRe.test(key)) toRemove.push(key);
+      }
+      toRemove.forEach((k) => store.removeItem(k));
+    } catch {
+      // Ignore storage restrictions
+    }
+  }
 }
 
 /**
@@ -264,8 +466,12 @@ export function formatExpiryDate(expiresAt) {
 function normalizeProfile(row) {
   if (!row || typeof row !== 'object') return null;
   const expiryMs = parseSupabaseTimestamp(row.expires_at);
+  const rawPlan = typeof row.plan === 'string' && row.plan.trim() ? row.plan.trim().toLowerCase() : '';
+  const rawPlanTier = typeof row.plan_tier === 'string' && row.plan_tier.trim() ? row.plan_tier.trim().toLowerCase() : '';
+  const effectivePlan = rawPlan || rawPlanTier || 'free';
   return {
-    plan_tier: typeof row.plan_tier === 'string' && row.plan_tier.trim() ? row.plan_tier.trim().toLowerCase() : 'free',
+    plan: effectivePlan,
+    plan_tier: rawPlanTier || effectivePlan,
     subscription_status: typeof row.subscription_status === 'string' ? row.subscription_status.trim().toLowerCase() : 'inactive',
     expires_at: Number.isFinite(expiryMs) ? new Date(expiryMs).toISOString() : (row.expires_at || null),
     raw_expires_at: row.expires_at || null,
@@ -274,6 +480,7 @@ function normalizeProfile(row) {
     logo_url: sanitizeLogoUrl(row.logo_url || ''),
     role: typeof row.role === 'string' ? row.role.trim().toLowerCase() : '',
     is_admin: row.is_admin === true,
+    email: typeof row.email === 'string' ? row.email.trim().toLowerCase() : '',
   };
 }
 
@@ -312,15 +519,42 @@ export async function checkCurrentAuthUser() {
 }
 
 /**
- * Fetches the signed-in user's row from `public.profiles` strictly via `.eq('id', userId).maybeSingle()`.
- * If optional white-label columns are missing on an older schema (42703 / PGRST204), automatically
- * retries with core entitlement columns so Pro unlocking still works.
+ * Helper to query `public.profiles` by a single column filter, stepping down through
+ * schema variants when optional columns are missing (42703 / PGRST204).
  */
-export async function fetchUserProfile(userId) {
+async function queryProfileWithColumnFallback(client, filterCol, filterVal) {
+  const isMissingCol = (err) => Boolean(err && (err.code === '42703' || err.code === 'PGRST204' || /column .* does not exist/i.test(String(err.message || ''))));
+  let data = null;
+  let error = null;
+  let usedFallback = false;
+  let fallbackReason = null;
+
+  for (let i = 0; i < PROFILE_SELECT_VARIANTS.length; i++) {
+    const cols = PROFILE_SELECT_VARIANTS[i];
+    const res = await client
+      .from('profiles')
+      .select(cols)
+      .eq(filterCol, filterVal)
+      .maybeSingle();
+    data = res.data;
+    error = res.error;
+    if (!isMissingCol(error)) break;
+    usedFallback = true;
+    fallbackReason = `Optional column missing (${summarizeError(error)}) — retried fallback columns.`;
+  }
+
+  return { data, error, usedFallback, fallbackReason };
+}
+
+/**
+ * Fetches the signed-in user's row from `public.profiles` using `.eq('id', userId)`,
+ * falling back to `.eq('email', userEmail)` only if no row is returned by `id`.
+ */
+export async function fetchUserProfile(userId, userEmail = '') {
   const client = getSupabaseClient();
   authDiagnostics.userId = userId || null;
   authDiagnostics.maskedUserId = maskUserId(userId);
-  if (!client || !userId) {
+  if (!client || (!userId && !userEmail)) {
     authDiagnostics.profileStatus = !client ? 'sdk_missing' : 'no_user';
     authDiagnostics.profileError = !client ? 'Supabase CDN client not loaded (offline?)' : null;
     authDiagnostics.profileRowFound = false;
@@ -328,73 +562,87 @@ export async function fetchUserProfile(userId) {
     return { profile: null, error: null };
   }
   try {
-    let { data, error } = await client
-      .from('profiles')
-      .select(PROFILE_ADMIN_COLUMNS)
-      .eq('id', userId)
-      .maybeSingle();
-
-    let columnFallbackNote = null;
-    const isMissingCol = (err) => Boolean(err && (err.code === '42703' || err.code === 'PGRST204' || /column .* does not exist/i.test(String(err.message || ''))));
-    if (isMissingCol(error)) {
-      const retryRoleOnly = await client
-        .from('profiles')
-        .select(PROFILE_ROLE_ONLY_COLUMNS)
-        .eq('id', userId)
-        .maybeSingle();
-      data = retryRoleOnly.data;
-      error = retryRoleOnly.error;
-    }
-    if (isMissingCol(error)) {
-      const retryBrand = await client
-        .from('profiles')
-        .select(PROFILE_COLUMNS)
-        .eq('id', userId)
-        .maybeSingle();
-      data = retryBrand.data;
-      error = retryBrand.error;
-    }
-    if (isMissingCol(error)) {
-      columnFallbackNote = `Optional branding column missing (${summarizeError(error)}) — retried core columns.`;
-      const retry = await client
-        .from('profiles')
-        .select(PROFILE_CORE_COLUMNS)
-        .eq('id', userId)
-        .maybeSingle();
-      data = retry.data;
-      error = retry.error;
+    let result = { data: null, error: null, usedFallback: false, fallbackReason: null };
+    if (userId) {
+      result = await queryProfileWithColumnFallback(client, 'id', userId);
     }
 
-    if (error) {
+    // Fallback to .eq('email', userEmail) ONLY if id lookup returned no row (missing row or RLS mismatch)
+    const cleanEmail = String(userEmail || '').trim();
+    if (!result.data && cleanEmail) {
+      const byEmail = await queryProfileWithColumnFallback(client, 'email', cleanEmail);
+      if (byEmail.data) {
+        result = {
+          ...byEmail,
+          fallbackReason: byEmail.fallbackReason || 'Matched public.profiles by email fallback.',
+        };
+      } else if (!result.error && byEmail.error) {
+        result = byEmail;
+      }
+    }
+
+    if (result.error) {
       authDiagnostics.profileStatus = 'error';
-      authDiagnostics.profileError = summarizeError(error);
+      authDiagnostics.profileError = summarizeError(result.error);
       authDiagnostics.profileRowFound = false;
       recordEntitlementDiagnostics(null);
-      console.warn('[LED WallPro Auth] Profile fetch fallback to Free:', authDiagnostics.profileError);
-      return { profile: null, error };
+      console.warn('[LED WallPro Auth] Profile fetch fallback:', authDiagnostics.profileError);
+      return { profile: null, error: result.error };
     }
 
-    if (!data) {
+    if (!result.data) {
       authDiagnostics.profileStatus = 'row_missing_or_rls';
-      authDiagnostics.profileError = 'Query succeeded but returned 0 rows (check profiles.id === auth.uid() & SELECT RLS policy).';
+      authDiagnostics.profileError = 'Query succeeded but returned 0 rows (checked id and email fallback).';
       authDiagnostics.profileRowFound = false;
       recordEntitlementDiagnostics(null);
       return { profile: null, error: null };
     }
 
-    const normalized = normalizeProfile(data);
-    authDiagnostics.profileStatus = columnFallbackNote ? 'ok_core_only' : 'ok';
-    authDiagnostics.profileError = columnFallbackNote;
+    const normalized = normalizeProfile(result.data);
+    authDiagnostics.profileStatus = result.usedFallback ? 'ok_core_only' : 'ok';
+    authDiagnostics.profileError = result.fallbackReason;
     authDiagnostics.profileRowFound = true;
-    recordEntitlementDiagnostics(data);
+    recordEntitlementDiagnostics(normalized);
     return { profile: normalized, error: null };
   } catch (err) {
     authDiagnostics.profileStatus = 'exception';
     authDiagnostics.profileError = summarizeError(err);
     authDiagnostics.profileRowFound = false;
     recordEntitlementDiagnostics(null);
-    console.warn('[LED WallPro Auth] Profile request failed, falling back to Free:', authDiagnostics.profileError);
+    console.warn('[LED WallPro Auth] Profile request failed:', authDiagnostics.profileError);
     return { profile: null, error: err };
+  }
+}
+
+/**
+ * Calls `supabase.rpc('get_quotation_quota')` directly and normalizes the result.
+ */
+export async function fetchQuotationQuota() {
+  const client = getSupabaseClient();
+  if (!client) {
+    authDiagnostics.quotaStatus = 'sdk_missing';
+    return { quota: null, error: new Error('Supabase client unavailable') };
+  }
+  try {
+    const { data, error } = await client.rpc('get_quotation_quota');
+    if (error) {
+      authDiagnostics.quotaStatus = 'error';
+      console.warn('[LED WallPro Auth] get_quotation_quota error:', summarizeError(error));
+      return { quota: null, error };
+    }
+    const normalized = normalizeQuotaResponse(data);
+    if (!normalized) {
+      authDiagnostics.quotaStatus = 'empty';
+      return { quota: null, error: null };
+    }
+    authDiagnostics.quotaStatus = 'ok';
+    authDiagnostics.quotaPlan = normalized.plan || normalized.plan_tier || null;
+    authDiagnostics.quotaIsAdmin = normalized.is_admin === true;
+    return { quota: normalized, error: null };
+  } catch (err) {
+    authDiagnostics.quotaStatus = 'exception';
+    console.warn('[LED WallPro Auth] get_quotation_quota exception:', summarizeError(err));
+    return { quota: null, error: err };
   }
 }
 
@@ -502,6 +750,168 @@ export async function fetchMonthlyQuoteUsage(userId, entitlements = null) {
       source: 'exception',
       error: err,
     };
+  }
+}
+
+/**
+ * Helper: extract structured HTTP status/error body from supabase.functions.invoke failures.
+ */
+async function parseEdgeError(fnError, fnData) {
+  let status = fnError?.context?.status || 0;
+  let code = fnData?.code || '';
+  let message = fnData?.error || fnError?.message || 'Server request failed';
+  if (fnError?.context && typeof fnError.context.json === 'function') {
+    try {
+      const errBody = await fnError.context.json();
+      if (errBody?.code) code = String(errBody.code);
+      if (errBody?.error) message = String(errBody.error);
+      return { status, code, message, body: errBody };
+    } catch {
+      // ignore non-JSON body
+    }
+  }
+  return { status, code, message, body: fnData || null };
+}
+
+/**
+ * Authoritative server-side entitlement & monthly quota fetch via `get_my_entitlements` RPC
+ * (with Edge Function fallback to `calculate-quote` action=`entitlements`).
+ */
+export async function fetchServerEntitlements(userId) {
+  const client = getSupabaseClient();
+  if (!client || !userId) {
+    return { entitlements: null, source: 'unauth', error: null };
+  }
+  try {
+    const { data, error } = await client.rpc('get_my_entitlements');
+    if (!error && data && typeof data === 'object') {
+      const norm = normalizeServerEntitlements(data);
+      if (norm) return { entitlements: norm, source: 'rpc', error: null };
+    }
+  } catch {
+    // Fall through to Edge Function below
+  }
+  try {
+    const { data, error } = await client.functions.invoke(CALCULATE_FUNCTION_NAME, {
+      body: { action: 'entitlements' },
+    });
+    if (!error && data?.ok && data?.entitlements) {
+      const norm = normalizeServerEntitlements(data.entitlements);
+      if (norm) return { entitlements: norm, source: 'edge', error: null };
+    }
+    return { entitlements: null, source: 'error', error: error || new Error(data?.error || 'Entitlement check failed') };
+  } catch (err) {
+    return { entitlements: null, source: 'exception', error: err };
+  }
+}
+
+/**
+ * Fetches protected Enterprise team rate-card presets strictly from Supabase.
+ * Rejected server-side for non-Enterprise / non-Admin accounts.
+ */
+export async function fetchEnterpriseRatePresets() {
+  const client = getSupabaseClient();
+  if (!client) return { presets: [], error: new Error('Offline') };
+  try {
+    const { data, error } = await client.functions.invoke(CALCULATE_FUNCTION_NAME, {
+      body: { action: 'rate_presets' },
+    });
+    if (!error && data?.ok && Array.isArray(data.presets)) {
+      return { presets: data.presets, error: null };
+    }
+  } catch {
+    // Fall through to RPC
+  }
+  try {
+    const { data, error } = await client.rpc('get_enterprise_rate_presets');
+    if (error) return { presets: [], error };
+    return { presets: Array.isArray(data) ? data : [], error: null };
+  } catch (err) {
+    return { presets: [], error: err };
+  }
+}
+
+/**
+ * Requests authoritative server-side quote pricing, margin enforcement, BOM summary,
+ * 20/month Pro quota validation, and 3D/Studio authorization via Edge Function `calculate-quote`.
+ */
+export async function calculateQuoteOnServer(payload = {}) {
+  const client = getSupabaseClient();
+  if (!client) {
+    return { ok: false, status: 0, code: 'OFFLINE', error: 'Supabase unavailable (check connection).' };
+  }
+  try {
+    const { data, error } = await client.functions.invoke(CALCULATE_FUNCTION_NAME, {
+      body: { action: 'calculate', ...payload },
+    });
+    if (error || data?.ok === false) {
+      const parsed = await parseEdgeError(error, data);
+      return {
+        ok: false,
+        status: parsed.status,
+        code: parsed.code || (parsed.status === 429 ? 'QUOTA_EXCEEDED' : parsed.status === 403 ? 'FORBIDDEN' : 'ERROR'),
+        error: parsed.message,
+        entitlements: parsed.body?.entitlements ? normalizeServerEntitlements(parsed.body.entitlements) : null,
+        quota: parsed.body?.used !== undefined
+          ? { used: parsed.body.used, limit: parsed.body.limit, remaining: parsed.body.remaining ?? 0, unlimited: false, allowed: false }
+          : null,
+      };
+    }
+    return {
+      ok: true,
+      quote: data.quote,
+      bom: data.bom,
+      entitlements: data.entitlements ? normalizeServerEntitlements(data.entitlements) : null,
+      quota: data.quota || null,
+    };
+  } catch (err) {
+    return { ok: false, status: 0, code: 'EXCEPTION', error: err?.message || 'Could not reach pricing server.' };
+  }
+}
+
+/**
+ * Requests server-side default hardware cost/sq.ft from protected `wallpro_pitch_rates`.
+ */
+export async function suggestRateOnServer(pitchMm, env) {
+  const client = getSupabaseClient();
+  if (!client) return { costPerSqFtInr: null, error: new Error('Offline') };
+  try {
+    const { data, error } = await client.functions.invoke(CALCULATE_FUNCTION_NAME, {
+      body: { action: 'suggest_rate', pitchMm, env },
+    });
+    if (error || !data?.ok) return { costPerSqFtInr: null, error: error || new Error(data?.error || 'Rate lookup failed') };
+    return { costPerSqFtInr: Number(data.costPerSqFtInr) || null, error: null };
+  } catch (err) {
+    return { costPerSqFtInr: null, error: err };
+  }
+}
+
+/**
+ * Verifies a gated feature server-side via `check_and_enforce_feature_access` RPC.
+ */
+export async function verifyFeatureAccessOnServer(feature) {
+  const client = getSupabaseClient();
+  if (!client) return { allowed: false, code: 'OFFLINE', error: 'Offline' };
+  try {
+    const { data, error } = await client.rpc('check_and_enforce_feature_access', { p_feature: String(feature || '') });
+    if (error) {
+      const msg = String(error.message || 'Access denied');
+      const code = msg.includes('PRO_MONTHLY_QUOTA_EXCEEDED')
+        ? 'QUOTA_EXCEEDED'
+        : msg.includes('ENTERPRISE_REQUIRED')
+          ? 'ENTERPRISE_REQUIRED'
+          : msg.includes('ADMIN_REQUIRED')
+            ? 'ADMIN_REQUIRED'
+            : 'PLAN_REQUIRED';
+      return { allowed: false, code, error: msg };
+    }
+    return {
+      allowed: Boolean(data?.allowed),
+      entitlements: data?.entitlements ? normalizeServerEntitlements(data.entitlements) : null,
+      error: null,
+    };
+  } catch (err) {
+    return { allowed: false, code: 'EXCEPTION', error: err?.message || 'Verification failed' };
   }
 }
 
@@ -651,6 +1061,7 @@ export async function signUpWithEmail(email, password) {
  * Sign Out via Supabase Auth.
  */
 export async function signOutUser() {
+  clearCachedPlanState();
   const client = getSupabaseClient();
   if (!client) return { error: null };
   try {
@@ -706,8 +1117,12 @@ export async function refreshAuthSession() {
     return { session: null, user: null, profile: null, error: null };
   }
 
-  const { profile, error } = await fetchUserProfile(activeUser.id);
-  return { session, user: activeUser, profile, error };
+  const [{ profile, error }, { quota }] = await Promise.all([
+    fetchUserProfile(activeUser.id, activeUser.email || session?.user?.email || ''),
+    fetchQuotationQuota(),
+  ]);
+  recordEntitlementDiagnostics(profile, null, quota);
+  return { session, user: activeUser, profile, quota, error };
 }
 
 /**
