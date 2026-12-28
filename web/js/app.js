@@ -52,6 +52,10 @@ import {
   renderFlattenedStudioPdfBlob,
 } from './pdf-export.js';
 import {
+  mountStructural3DViewer,
+  renderStructuralSnapshotDataUrl,
+} from './structural-viewer3d.js';
+import {
   archiveAndNotifyClientPdf,
   createSignedPdfUrl,
   isArchiveAdmin,
@@ -152,6 +156,7 @@ const DEFAULT_STATE = {
     isMonsoon: true,
     dailyHours: 10,
     tariffInr: 8.5,
+    groundClearanceFt: 12,
   },
   spares: {
     preset: 'STANDARD',
@@ -169,6 +174,7 @@ const DEFAULT_STATE = {
     currency: 'INR',
     isInternalView: false,
     include3dViews: false,
+    includeStructural3d: true,
     costPerSqFtInr: 5200,
     structurePerSqFtInr: 650,
     processorInr: 55000,
@@ -300,7 +306,7 @@ function syncEntitlementDebugObject() {
     error: d.profileError || d.getUserError || d.getSessionError || null,
     lastEvent: d.lastEvent,
     lastCheckedAt: d.lastCheckedAt,
-    swCache: 'led-wallpro-v17',
+    swCache: 'led-wallpro-v19',
   };
 }
 
@@ -900,6 +906,8 @@ function buildCalcOutputsHtml(r) {
       </div>
     </div>
 
+    ${buildStructuralLoadCardHtml(r)}
+
     ${buildProjectSolutionHtml(r)}
 
     <!-- Structural Material Scores -->
@@ -931,6 +939,143 @@ function buildCalcOutputsHtml(r) {
             </div>
           </div>
         `).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function buildStructuralLoadCardHtml(r) {
+  const sl = r.structuralLoad;
+  if (!sl) return '';
+  const mountOptions = [
+    { key: 'WALL_MOUNT', label: 'Wall Mounted', sub: 'Indoor / Outdoor' },
+    { key: 'UNIPOLE', label: 'Pole / Unipole', sub: 'Outdoor Civil' },
+    { key: 'TRUSS_HANGING', label: 'Hanging / Truss', sub: 'Rental Rigging' },
+  ];
+  const civil = sl.civilRequirement || {};
+  return `
+    <!-- Structural Load, Mounting & Hardware Requirements -->
+    <div class="card accent-amber" id="structural-load-card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Structural Load, Mounting &amp; Hardware Requirements</h2>
+          <p class="card-sub">Estimated dead load, civil bearing, fasteners &amp; site equipment (${esc(sl.env)} • ${f1(sl.areaSqFt)} sq. ft.)</p>
+        </div>
+        <span class="badge ${sl.env === 'OUTDOOR' ? 'amber' : 'cyan'}">+${sl.frameAllowancePct}% Frame</span>
+      </div>
+
+      <div class="struct-mount-selector" role="radiogroup" aria-label="Structural Mounting Type">
+        ${mountOptions.map((opt) => {
+          const active = sl.category === opt.key;
+          return `
+            <button type="button" class="struct-mount-btn ${active ? 'active' : ''}" data-struct-mount="${opt.key}" role="radio" aria-checked="${active ? 'true' : 'false'}">
+              <strong>${esc(opt.label)}</strong>
+              <small>${esc(opt.sub)}</small>
+            </button>
+          `;
+        }).join('')}
+      </div>
+      ${state.input.mounting === 'MAGNETIC_FRAME' ? `<div class="struct-mode-note">Active wall parameter: <strong>Magnetic (MS Frame)</strong> — using Wall Mounted structural basis with magnetic pillar fasteners.</div>` : ''}
+      ${state.input.mounting === 'GROUND_STACK' ? `<div class="struct-mode-note">Active wall parameter: <strong>Ground Stack</strong> — showing ground/plinth base equivalent civil guidance.</div>` : ''}
+
+      <div class="struct-load-grid">
+        <div class="struct-load-box">
+          <div class="struct-k">Cabinet / Module Weight</div>
+          <div class="struct-v mono">${f1(sl.cabinetWeightKg)} kg</div>
+          <div class="struct-sub">${r.isMagneticFrame ? `${r.totalModules} mag modules` : `${r.cabinet.totalCabinets} cabinets`}</div>
+        </div>
+        <div class="struct-load-box">
+          <div class="struct-k">Est. MS Frame Weight</div>
+          <div class="struct-v mono">+${f1(sl.frameWeightKg)} kg</div>
+          <div class="struct-sub">+${sl.frameAllowancePct}% (${esc(sl.env)})</div>
+        </div>
+        <div class="struct-load-box highlight">
+          <div class="struct-k">Total Dead Load</div>
+          <div class="struct-v mono">${f1(sl.totalDeadLoadKg)} kg</div>
+          <div class="struct-sub">${f1(sl.loadPerSqFtKg)} kg/ft² • ${f1(sl.loadPerSqMKg)} kg/m²</div>
+        </div>
+      </div>
+
+      <div class="struct-civil-box">
+        <div class="struct-section-k">LOAD BEARING &amp; CIVIL REQUIREMENT</div>
+        <div class="struct-civil-grid">
+          <div>
+            <small>${esc(civil.primaryLabel || 'Requirement')}</small>
+            <strong>${esc(civil.primaryValue || '')}</strong>
+          </div>
+          <div>
+            <small>${esc(civil.secondaryLabel || 'Load Capacity')}</small>
+            <strong class="mono">${esc(civil.secondaryValue || '')}</strong>
+          </div>
+        </div>
+        <p class="struct-civil-detail">${esc(civil.headline || '')}${civil.detail ? ` — ${esc(civil.detail)}` : ''}</p>
+      </div>
+
+      <div class="struct-cad-section">
+        <div class="struct-cad-head">
+          <div>
+            <div class="struct-section-k" style="margin:0;">INTERACTIVE 3D / TECHNICAL STRUCTURAL DRAWING</div>
+            <small class="struct-cad-sub">Drag to orbit • Scroll to zoom • Double-tap to reset</small>
+          </div>
+          <div class="struct-cad-toolbar" role="group" aria-label="Structural Drawing View Presets">
+            <button type="button" class="chip active" data-struct-view="ISO">Isometric 3D</button>
+            <button type="button" class="chip" data-struct-view="FRONT">Front View</button>
+            <button type="button" class="chip" data-struct-view="SIDE">Side View</button>
+            <button type="button" class="chip" id="btn-struct-zoom-out" aria-label="Zoom out structural drawing">−</button>
+            <button type="button" class="chip" id="btn-struct-zoom-in" aria-label="Zoom in structural drawing">+</button>
+          </div>
+        </div>
+
+        ${sl.category === 'UNIPOLE' ? `
+          <div class="struct-clearance-row">
+            <label for="inp-struct-clearance">Ground Clearance: <strong id="lbl-struct-clearance" class="mono">${esc(state.input.groundClearanceFt || 12)} ft</strong></label>
+            <input id="inp-struct-clearance" type="range" min="6" max="25" step="1" value="${esc(state.input.groundClearanceFt || 12)}" />
+          </div>
+        ` : ''}
+
+        <div class="struct-canvas-shell">
+          <canvas id="struct-3d-canvas" class="struct-3d-canvas" aria-label="Interactive 3D structural engineering drawing"></canvas>
+        </div>
+
+        <div class="struct-export-bar">
+          <label class="struct-pdf-toggle">
+            <input id="chk-include-struct-3d" type="checkbox" ${state.pricing.includeStructural3d !== false ? 'checked' : ''} />
+            <span>Include Structural 3D Drawing in Client PDF Quotation</span>
+          </label>
+          <button type="button" id="btn-download-struct-png" class="btn primary struct-dl-btn">⬇ Download Drawing (PNG)</button>
+        </div>
+      </div>
+
+      <div class="struct-section-k">AUTO-CALCULATED FASTENERS &amp; HARDWARE LIST</div>
+      <div class="struct-hw-list">
+        ${(sl.hardwareList || []).map((hw) => `
+          <div class="struct-hw-row">
+            <div class="struct-hw-info">
+              <strong>${esc(hw.label)}</strong>
+              <span class="struct-hw-spec">${esc(hw.spec)}</span>
+              <small>${esc(hw.note)}</small>
+            </div>
+            <div class="struct-hw-qty mono">${esc(hw.qty)}</div>
+          </div>
+        `).join('')}
+      </div>
+
+      <div class="struct-section-k">REQUIRED SITE INSTALLATION EQUIPMENT CHECKLIST</div>
+      <ul class="struct-equip-list">
+        ${(sl.equipmentChecklist || []).map((eq) => `
+          <li class="${eq.highlight ? 'highlight' : ''}">
+            <span class="struct-chk" aria-hidden="true">✓</span>
+            <div>
+              <strong>${esc(eq.label)}</strong>
+              <small>${esc(eq.detail)}</small>
+            </div>
+          </li>
+        `).join('')}
+      </ul>
+
+      <div class="struct-disclaimer">
+        <span>⚠️</span>
+        <span>${esc(sl.disclaimer)}</span>
       </div>
     </div>
   `;
@@ -1153,6 +1298,76 @@ function bindDynamicOutputEvents() {
       updateCalcLiveOutputs();
     });
   });
+
+  document.querySelectorAll('[data-struct-mount]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const nextMount = el.dataset.structMount;
+      if (!nextMount || state.input.mounting === nextMount) return;
+      state.input.mounting = nextMount;
+      saveState();
+      renderActiveTab();
+    });
+  });
+
+  // Mount interactive 3D / CAD structural drawing viewer
+  const structCanvas = document.getElementById('struct-3d-canvas');
+  if (window.__activeStructViewer) {
+    try { window.__activeStructViewer.destroy(); } catch {}
+    window.__activeStructViewer = null;
+  }
+  if (structCanvas) {
+    const structReport = calculateWall(state.input, state.spares);
+    const viewer = mountStructural3DViewer(structCanvas, structReport, {
+      preset: 'ISO',
+      groundClearanceFt: Number(state.input.groundClearanceFt) || 12,
+    }, (vs) => {
+      document.querySelectorAll('[data-struct-view]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.structView === vs.preset);
+      });
+    });
+    window.__activeStructViewer = viewer;
+
+    document.querySelectorAll('[data-struct-view]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.structView || 'ISO';
+        viewer?.setViewPreset(mode);
+        document.querySelectorAll('[data-struct-view]').forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    });
+    document.getElementById('btn-struct-zoom-in')?.addEventListener('click', () => viewer?.zoomIn());
+    document.getElementById('btn-struct-zoom-out')?.addEventListener('click', () => viewer?.zoomOut());
+
+    const clearInp = document.getElementById('inp-struct-clearance');
+    const clearLbl = document.getElementById('lbl-struct-clearance');
+    clearInp?.addEventListener('input', (e) => {
+      const val = Math.min(25, Math.max(6, Number(e.target.value) || 12));
+      state.input.groundClearanceFt = val;
+      if (clearLbl) clearLbl.textContent = `${val} ft`;
+      viewer?.update(calculateWall(state.input, state.spares), { groundClearanceFt: val });
+      saveState();
+    });
+
+    document.getElementById('chk-include-struct-3d')?.addEventListener('change', (e) => {
+      state.pricing.includeStructural3d = Boolean(e.target.checked);
+      saveState();
+      showToast(state.pricing.includeStructural3d ? 'Structural 3D Drawing will be included in Client PDF' : 'Structural 3D Appendix turned off for PDF');
+    });
+
+    document.getElementById('btn-download-struct-png')?.addEventListener('click', () => {
+      const curReport = calculateWall(state.input, state.spares);
+      const effBrand = getEffectiveBrand();
+      const pngUrl = viewer
+        ? viewer.exportPngDataUrl({ brandName: effBrand.displayName, quoteRef: state.pricing.quoteRef })
+        : renderStructuralSnapshotDataUrl(curReport, { preset: 'ISO', groundClearanceFt: state.input.groundClearanceFt || 12 }, 1280, 760, { brandName: effBrand.displayName, quoteRef: state.pricing.quoteRef });
+      const a = document.createElement('a');
+      a.href = pngUrl;
+      a.download = `${safeFilenamePart(state.pricing.quoteRef)}_Structural_${curReport.structuralLoad?.category || 'WALL'}.png`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      showToast('Downloaded Structural Drawing (PNG) for WhatsApp / Email');
+    });
+  }
 
   document.querySelectorAll('[data-struct-id]').forEach((el) => {
     el.addEventListener('click', () => {
@@ -2046,6 +2261,26 @@ function renderPrintQuote(r, q) {
       `;
     })() : ''}
 
+    ${r.structuralLoad ? (() => {
+      const sl = r.structuralLoad;
+      const cv = sl.civilRequirement || {};
+      return `
+        <div class="pq-box" style="margin-bottom:8px;">
+          <h3>Structural Load, Mounting &amp; Hardware (${esc(sl.categoryLabel)} • +${sl.frameAllowancePct}% Frame)</h3>
+          <div class="pq-rows" style="display:grid;grid-template-columns:1fr 1fr;gap:3px 14px;font-size:9.3px;">
+            <div><strong>Total Dead Load:</strong> ${f1(sl.totalDeadLoadKg)} kg (Cab ${f1(sl.cabinetWeightKg)} + MS ${f1(sl.frameWeightKg)} kg)</div>
+            <div><strong>${esc(cv.primaryLabel || 'Civil Req')}:</strong> ${esc(cv.primaryValue || '')}</div>
+            <div><strong>${esc(cv.secondaryLabel || 'Load Capacity')}:</strong> ${esc(cv.secondaryValue || '')}</div>
+            <div><strong>MS Box Pipe:</strong> ${sl.msPipeRunningM} m (${esc(sl.pipeProfile)})</div>
+            <div><strong>Anchors / Interlocks:</strong> ${sl.anchorFastenerQty}× M12×100mm • ${sl.interlockQty}× interlocks</div>
+            <div><strong>Clamps / Safety Wire:</strong> ${sl.clampQty}× clamps • ${sl.safetyWireQty}× wire ropes</div>
+          </div>
+          <div style="margin-top:4px;font-size:8.4px;color:#334155;"><strong>Tools:</strong> ${(sl.equipmentChecklist || []).map((t) => esc(t.label)).join(' • ')}</div>
+          <div style="margin-top:3px;font-size:7.8px;color:#B45309;font-weight:700;">${esc(sl.disclaimer)}</div>
+        </div>
+      `;
+    })() : ''}
+
     <div class="pq-box" style="margin-bottom:10px;">
       <h3>Recommended Field Spares Kit (${esc(r.spares.scaleNote)})</h3>
       <div class="pq-rows" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px 10px;font-size:10px;">
@@ -2099,6 +2334,54 @@ function renderPrintQuote(r, q) {
     ${wmOverlayHtml}
     </div>
     ${state.pricing.include3dViews ? buildPrint3DPageHtml(r, brandName, logoSrc, gstLine, wmOverlayHtml, lockedAttributionHtml) : ''}
+    ${state.pricing.includeStructural3d !== false ? buildPrintStructuralAppendixHtml(r, brandName, logoSrc, wmOverlayHtml, lockedAttributionHtml) : ''}
+  `;
+}
+
+function buildPrintStructuralAppendixHtml(r, brandName, logoSrc, wmOverlayHtml = '', lockedAttributionHtml = '') {
+  const sl = r.structuralLoad || {};
+  const cv = sl.civilRequirement || {};
+  const clearanceFt = Number(state.input?.groundClearanceFt) || 12;
+  const isoSrc = renderStructuralSnapshotDataUrl(r, { preset: 'ISO', groundClearanceFt: clearanceFt }, 1120, 620);
+  const frontSrc = renderStructuralSnapshotDataUrl(r, { preset: 'FRONT', groundClearanceFt: clearanceFt }, 640, 380);
+  const sideSrc = renderStructuralSnapshotDataUrl(r, { preset: 'SIDE', groundClearanceFt: clearanceFt }, 640, 380);
+  return `
+    <div class="pq-page pq-page-break">
+      <div class="pq-header">
+        <div class="pq-brand">
+          <img src="${esc(logoSrc)}" alt="Logo" />
+          <div>
+            <h1>Structural 3D Drawing &amp; Technical Appendix</h1>
+            <p>${esc(state.pricing.clientName)} • ${esc(sl.categoryLabel || '')} • ${f2(r.exactWft)}×${f2(r.exactHft)} ft (${r.env})</p>
+          </div>
+        </div>
+        <div style="text-align:right;">
+          <span class="pq-badge">APPENDIX</span>
+          <p style="margin:6px 0 0;font-size:10px;color:#CBD5E1;">Ref: ${esc(state.pricing.quoteRef)}</p>
+        </div>
+      </div>
+      <div style="margin:10px 0;border:1px solid #38BDF8;border-radius:8px;overflow:hidden;background:#060D1A;">
+        <img src="${isoSrc}" alt="Isometric Structural Drawing" style="width:100%;display:block;" />
+      </div>
+      <div class="pq-3d-grid">
+        <div class="pq-3d-card"><img src="${frontSrc}" alt="Front Elevation" /><div class="pq-3d-meta"><strong>FRONT ELEVATION</strong><span>0° / 0°</span></div></div>
+        <div class="pq-3d-card"><img src="${sideSrc}" alt="Side Profile" /><div class="pq-3d-meta"><strong>SIDE PROFILE</strong><span>-88° / 3°</span></div></div>
+      </div>
+      <div class="pq-box" style="margin-top:8px;">
+        <h3>Structural Basis &amp; Hardware Schedule</h3>
+        <div class="pq-rows" style="display:grid;grid-template-columns:1fr 1fr;gap:3px 14px;font-size:9.3px;">
+          <div><strong>Total Dead Load:</strong> ${f1(sl.totalDeadLoadKg || 0)} kg (+${sl.frameAllowancePct || 30}% frame)</div>
+          <div><strong>${esc(cv.primaryLabel || 'Civil Req')}:</strong> ${esc(cv.primaryValue || '—')}</div>
+          <div><strong>${esc(cv.secondaryLabel || 'Load Cap')}:</strong> ${esc(cv.secondaryValue || '—')}</div>
+          <div><strong>MS Pipe Frame:</strong> ${sl.msPipeRunningM || 0} m (${esc(sl.pipeProfile || '')})</div>
+          <div><strong>Anchors / Interlocks:</strong> ${sl.anchorFastenerQty || 0}× M12 • ${sl.interlockQty || 0}× interlocks</div>
+          <div><strong>Clamps / Safety Wire:</strong> ${sl.clampQty || 0}× clamps • ${sl.safetyWireQty || 0}× wire ropes</div>
+        </div>
+        <div style="margin-top:6px;font-size:8px;color:#B45309;font-weight:700;">${esc(sl.disclaimer || '')}</div>
+      </div>
+      <div class="pq-footer">${lockedAttributionHtml}<div>${esc(brandName)}</div></div>
+      ${wmOverlayHtml}
+    </div>
   `;
 }
 
@@ -2648,7 +2931,9 @@ function handleExportPopJson() {
       mountType: r.isMagneticFrame ? 'MAGNETIC' : 'CABINET',
       totalModules: r.totalModules,
       totalCabinets: r.cabinet?.totalCabinets ?? 0,
-      maxKw: Number((r.maxPowerW / 1000).toFixed(2)),
+      maxKw: Number((r.peakKw || 0).toFixed(2)),
+      avgKw: Number((r.avgKw || 0).toFixed(2)),
+      structuralLoad: r.structuralLoad || null,
       gstPct: state.pricing.gstPct,
       quoteGrandTotalInr: q?.grandTotal || 0,
       quoteRef: state.pricing.quoteRef,
@@ -2712,9 +2997,11 @@ async function exportQuotePdf() {
       state,
       logoSrc,
       renderSnapshotFn: renderSnapshotDataUrl,
+      renderStructuralSnapshotFn: renderStructuralSnapshotDataUrl,
     });
     const modeTag = state.pricing.isInternalView ? 'Internal' : 'Client';
-    const pageTag = state.pricing.include3dViews ? '2P' : '1P';
+    const pageCount = 1 + (state.pricing.include3dViews ? 1 : 0) + (state.pricing.includeStructural3d !== false ? 1 : 0);
+    const pageTag = `${pageCount}P`;
     const fname = `${safeFilenamePart(state.pricing.quoteRef)}_${modeTag}_${pageTag}_Quote.pdf`;
     triggerFileDownload(pdfBlob, fname, 'application/pdf');
     showToast(`Downloaded ${fname}`);
@@ -2768,9 +3055,11 @@ async function archiveAndEmailQuotePdf() {
       state,
       logoSrc,
       renderSnapshotFn: renderSnapshotDataUrl,
+      renderStructuralSnapshotFn: renderStructuralSnapshotDataUrl,
     });
     const modeTag = state.pricing.isInternalView ? 'Internal' : 'Client';
-    const pageTag = state.pricing.include3dViews ? '2P' : '1P';
+    const pageCount = 1 + (state.pricing.include3dViews ? 1 : 0) + (state.pricing.includeStructural3d !== false ? 1 : 0);
+    const pageTag = `${pageCount}P`;
     const fname = `${safeFilenamePart(state.pricing.quoteRef)}_${modeTag}_${pageTag}_Quote.pdf`;
     // Always trigger browser download first so the user never loses their file
     triggerFileDownload(pdfBlob, fname, 'application/pdf');

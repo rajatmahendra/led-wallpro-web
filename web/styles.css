@@ -1902,6 +1902,349 @@ tr.pitch-row:hover { background: var(--elevated); }
 .studio-cell-actions .chip.danger:hover {
   background: color-mix(in srgb, var(--red) 18%, transparent);
 }
+/* ── Structural Load, Mounting & Hardware Requirements Card ─────────────── */
+.struct-mount-selector {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+@media (min-width: 600px) {
+  .struct-mount-selector {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.struct-mount-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  min-height: 52px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--outline);
+  background: var(--elevated);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, transform 80ms ease;
+}
+.struct-mount-btn:hover {
+  border-color: var(--amber);
+}
+.struct-mount-btn:active {
+  transform: scale(0.99);
+}
+.struct-mount-btn.active {
+  border-color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 14%, var(--elevated));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--amber) 35%, transparent);
+}
+.struct-mount-btn strong {
+  font-size: 13px;
+  color: var(--text);
+}
+.struct-mount-btn small {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.struct-mount-btn.active small {
+  color: #FDE68A;
+}
+.struct-mode-note {
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--cyan) 38%, var(--outline));
+  background: color-mix(in srgb, var(--cyan) 8%, var(--elevated));
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.struct-load-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+@media (min-width: 560px) {
+  .struct-load-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.struct-load-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--outline);
+  background: var(--elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.struct-load-box.highlight {
+  border-color: color-mix(in srgb, var(--amber) 60%, var(--outline));
+  background: color-mix(in srgb, var(--amber) 10%, var(--elevated));
+}
+.struct-k {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+.struct-v {
+  font-size: 19px;
+  font-weight: 800;
+  color: var(--text);
+  line-height: 1.2;
+}
+.struct-load-box.highlight .struct-v {
+  color: #FBBF24;
+}
+.struct-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.struct-section-k {
+  margin-top: 4px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--cyan);
+}
+.struct-civil-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--cyan) 42%, var(--outline));
+  background: color-mix(in srgb, var(--cyan) 6%, var(--elevated));
+}
+.struct-civil-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px 14px;
+}
+@media (min-width: 560px) {
+  .struct-civil-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.struct-civil-grid small {
+  display: block;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: 2px;
+}
+.struct-civil-grid strong {
+  font-size: 13px;
+  color: var(--text);
+}
+.struct-civil-detail {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+.struct-hw-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.struct-hw-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--outline);
+  background: var(--elevated);
+}
+.struct-hw-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.struct-hw-info strong {
+  font-size: 12.5px;
+  color: var(--text);
+}
+.struct-hw-spec {
+  font-size: 11.5px;
+  color: var(--cyan);
+}
+.struct-hw-info small {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.struct-hw-qty {
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--amber) 14%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--outline));
+  color: #FDE68A;
+  font-size: 13px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.struct-equip-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+@media (min-width: 620px) {
+  .struct-equip-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.struct-equip-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--outline);
+  background: var(--elevated);
+}
+.struct-equip-list li.highlight {
+  border-color: color-mix(in srgb, var(--amber) 55%, var(--outline));
+  background: color-mix(in srgb, var(--amber) 9%, var(--elevated));
+}
+.struct-chk {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 900;
+  background: color-mix(in srgb, var(--green) 18%, transparent);
+  color: var(--green);
+  border: 1px solid color-mix(in srgb, var(--green) 45%, transparent);
+  margin-top: 1px;
+}
+.struct-equip-list li strong {
+  display: block;
+  font-size: 12px;
+  color: var(--text);
+}
+.struct-equip-list li small {
+  display: block;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+.struct-disclaimer {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--outline));
+  background: color-mix(in srgb, var(--amber) 8%, var(--surface));
+  color: #FDE68A;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.struct-cad-section {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--cyan) 48%, var(--outline));
+  background: color-mix(in srgb, #060D1A 82%, var(--surface));
+}
+.struct-cad-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.struct-cad-sub {
+  display: block;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+.struct-cad-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.struct-cad-toolbar .chip {
+  min-height: 36px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.struct-clearance-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text);
+}
+.struct-clearance-row input[type="range"] {
+  flex: 1 1 180px;
+  min-width: 140px;
+}
+.struct-canvas-shell {
+  width: 100%;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--cyan) 50%, var(--outline));
+  background: #040914;
+  overflow: hidden;
+}
+.struct-3d-canvas {
+  display: block;
+  width: 100%;
+  height: 330px;
+  touch-action: none;
+  cursor: grab;
+}
+.struct-3d-canvas:active {
+  cursor: grabbing;
+}
+.struct-export-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 4px;
+}
+.struct-pdf-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+  min-height: 40px;
+}
+.struct-pdf-toggle input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--cyan);
+}
+.struct-dl-btn {
+  min-height: 44px;
+  padding: 8px 14px;
+  font-size: 12.5px;
+  font-weight: 700;
+}
 .modal.studio-fs-modal {
   max-width: 1120px;
   width: min(96vw, 1120px);

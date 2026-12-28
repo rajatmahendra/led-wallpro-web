@@ -518,6 +518,25 @@ export function calculateWall(input, sparesState) {
   const monthlyKwh = dailyKwh * 30;
   const monthlyBillInr = monthlyKwh * sanitize(input.tariffInr, 8.5, 0, 200);
 
+  const structuralLoad = calculateStructuralRequirements({
+    mounting: input.mounting,
+    env,
+    areaSqFt,
+    areaSqM,
+    cabinetWeightKg: totalWeightKg,
+    exactWft,
+    exactHft,
+    exactWm,
+    exactHm,
+    totalCabinets: cabinet.totalCabinets,
+    totalModules,
+    isMagneticFrame,
+    isCoastal: Boolean(input.isCoastal),
+    isMonsoon: Boolean(input.isMonsoon),
+    windLoadKn,
+    windSpeedKmh,
+  });
+
   return {
     env,
     pitch,
@@ -545,10 +564,334 @@ export function calculateWall(input, sparesState) {
     ports8Bit, ports10Bit, controller, needsFiber, projectSolution,
     dataCableLabel: needsFiber ? 'Single-Mode OS2 Fiber (10G SFP+) + Cat6 STP' : `Cat6 STP Shielded ${env === 'OUTDOOR' ? 'Outdoor UV' : 'FTP/STP'} (T568B, ≤80m)`,
     primaryMetal, metalScores, fastenerSpec,
+    structuralLoad,
     spares,
     autoSpares,
     warnings,
     disclaimer: ENGINEERING_DISCLAIMER,
+  };
+}
+
+export const STRUCTURAL_DISCLAIMER =
+  'Note: Structural & foundation values are standard industry estimates. Final civil/structural design should be verified on-site by a structural engineer based on soil and wind conditions.';
+
+export function calculateStructuralRequirements({
+  mounting = 'WALL_MOUNT',
+  env = 'INDOOR',
+  areaSqFt = 100,
+  areaSqM = 9.29,
+  cabinetWeightKg = 250,
+  exactWft = 12,
+  exactHft = 8,
+  exactWm = 3.66,
+  exactHm = 2.44,
+  totalCabinets = 12,
+  totalModules = 72,
+  isMagneticFrame = false,
+  isCoastal = false,
+  isMonsoon = false,
+  windLoadKn = 0,
+  windSpeedKmh = 0,
+} = {}) {
+  const safeEnv = env === 'OUTDOOR' ? 'OUTDOOR' : 'INDOOR';
+  const safeAreaFt = Math.max(0.5, Number(areaSqFt) || 1);
+  const safeAreaM = Math.max(0.05, Number(areaSqM) || 0.1);
+  const safeCabWt = Math.max(1, Number(cabinetWeightKg) || 1);
+  const safeWft = Math.max(0.5, Number(exactWft) || 1);
+  const safeHft = Math.max(0.5, Number(exactHft) || 1);
+  const safeWm = Math.max(0.2, Number(exactWm) || 0.5);
+  const safeHm = Math.max(0.2, Number(exactHm) || 0.5);
+  const safeCabs = Math.max(0, Math.round(Number(totalCabinets) || 0));
+  const safeMods = Math.max(1, Math.round(Number(totalModules) || 1));
+
+  // Map raw mounting key to the 3 canonical engineering structural categories
+  let category = 'WALL_MOUNT';
+  if (mounting === 'UNIPOLE' || mounting === 'GROUND_STACK') category = 'UNIPOLE';
+  else if (mounting === 'TRUSS_HANGING') category = 'TRUSS_HANGING';
+
+  const categoryLabel = category === 'UNIPOLE'
+    ? (mounting === 'GROUND_STACK' ? 'Ground Stack / Pole Base' : 'Pole / Unipole Mounted (Outdoor)')
+    : category === 'TRUSS_HANGING'
+      ? 'Hanging / Truss Rigging (Rental)'
+      : 'Wall Mounted (Indoor / Outdoor)';
+
+  // Dead load calculation: +30% Indoor MS Frame, +45% Outdoor MS Frame
+  const frameAllowancePct = safeEnv === 'OUTDOOR' ? 45 : 30;
+  const frameWeightKg = Number((safeCabWt * (frameAllowancePct / 100)).toFixed(1));
+  const totalDeadLoadKg = Number((safeCabWt + frameWeightKg).toFixed(1));
+  const loadPerSqFtKg = Number((totalDeadLoadKg / safeAreaFt).toFixed(1));
+  const loadPerSqMKg = Number((totalDeadLoadKg / safeAreaM).toFixed(1));
+
+  // Anchor fastener base count (~1 per 4 sq. ft., minimum 4)
+  const anchorFastenerQty = Math.max(4, Math.ceil(safeAreaFt / 4));
+  const anchorSpec = safeEnv === 'OUTDOOR' && isCoastal
+    ? 'M12 × 100 mm SS316 Hilti/Fischer Expansion Bolts'
+    : 'M12 × 100 mm Hilti/Fischer Expansion Bolts';
+
+  // MS Box Pipe Frame estimate (perimeter + ~1m vertical/horizontal grid + bracing/waste)
+  const pipeProfile = (safeEnv === 'OUTDOOR' || safeAreaFt > 100 || totalDeadLoadKg > 350)
+    ? '50×50×3 mm MS Square Box Pipe'
+    : '40×40×2 mm MS Square Box Pipe';
+  const perimeterM = 2 * (safeWm + safeHm);
+  const vertMembers = Math.max(2, Math.ceil(safeWm / 1.0) + 1);
+  const horizMembers = Math.max(2, Math.ceil(safeHm / 0.96) + 1);
+  const gridM = vertMembers * safeHm + horizMembers * safeWm;
+  const bracingFactor = safeEnv === 'OUTDOOR' ? 1.15 : 1.08;
+  const msPipeRunningM = Math.ceil((perimeterM + gridM) * bracingFactor);
+  const msPipeStock6mLengths = Math.max(1, Math.ceil(msPipeRunningM / 6));
+
+  // Cabinet Interlock Bolts / Magnetic Pillars
+  const interlockQty = isMagneticFrame ? safeMods * 4 : Math.max(8, safeCabs * 4);
+  const interlockLabel = isMagneticFrame
+    ? 'High-Pull Neodymium Magnetic Pillars + M6 Safety Screws'
+    : 'Cabinet Interlock Bolts (M8/M10 High-Tensile + Lock Washers)';
+
+  // Mounting-specific Load Bearing & Civil Requirements
+  let civilRequirement = {};
+  let clampQty = Math.max(4, Math.ceil(safeAreaFt / 6) * 2);
+  let clampLabel = 'U-Clamps / Flat Patti (MS Bracket Sets)';
+  let clampNote = 'Perimeter + mullion frame locking plates (3–5 mm thick)';
+  let safetyWireQty = Math.max(2, safeEnv === 'OUTDOOR' ? Math.ceil((safeCabs || safeMods / 4) / 2) : Math.ceil(safeWft / 6));
+  let safetyWireSpec = '4–6 mm SS304 Safety Steel Wire Ropes (with Thimbles & Clamps)';
+
+  if (category === 'WALL_MOUNT') {
+    const pullOutFos = safeEnv === 'OUTDOOR' ? 3.0 : 2.5;
+    const pullOutPerPointKg = Math.ceil((totalDeadLoadKg * pullOutFos) / anchorFastenerQty);
+    const pullOutPerPointKn = Number(((pullOutPerPointKg * 9.81) / 1000).toFixed(2));
+    const heavyWall = totalDeadLoadKg > 450 || (safeEnv === 'OUTDOOR' && safeAreaFt > 80);
+    const minWallText = heavyWall
+      ? 'Minimum 9-inch solid brick wall with RCC columns/beam tie-back required (no hollow AAC/drywall)'
+      : 'Minimum 9-inch solid brick wall or RCC column required';
+    civilRequirement = {
+      headline: minWallText,
+      primaryLabel: 'Min. Wall / Substrate',
+      primaryValue: heavyWall ? '9" Solid Brick + RCC Tie-Back' : '9" Solid Brick / RCC Column',
+      secondaryLabel: 'Pull-Out Load / Anchor',
+      secondaryValue: `≥ ${pullOutPerPointKg} kg (${pullOutPerPointKn} kN) per point`,
+      detail: `Distributed across ${anchorFastenerQty} anchors (includes ${pullOutFos}× safety factor${safeEnv === 'OUTDOOR' && windLoadKn > 0 ? ` + ${f1(windLoadKn)} kN wind @${windSpeedKmh} km/h` : ''}). Embedment 85–100 mm; use chemical anchors on aged masonry.`,
+      pullOutPerPointKg,
+      pullOutPerPointKn,
+    };
+  } else if (category === 'UNIPOLE') {
+    // Tier sizing by total screen area, bumped +1 tier for tall displays (>= 14 ft) or high coastal wind
+    let tier = 0;
+    if (safeAreaFt > 300) tier = 3;
+    else if (safeAreaFt > 150) tier = 2;
+    else if (safeAreaFt > 60) tier = 1;
+    if ((safeHft >= 14 || isCoastal) && tier < 3) tier += 1;
+
+    const poleSpecs = [
+      { dia: '8" NB (219 mm OD)', thick: '6 mm', pit: [5, 5, 6], plate: '500×500×16 mm + 8× M20 J-Bolts', grade: 'M25 RCC' },
+      { dia: '12" NB (324 mm OD)', thick: '8 mm', pit: [6, 6, 7], plate: '600×600×20 mm + 8× M24 J-Bolts', grade: 'M25 RCC' },
+      { dia: '16" NB (406 mm OD)', thick: '10 mm', pit: [8, 8, 8], plate: '750×750×22 mm + 12× M24 J-Bolts', grade: 'M25 RCC' },
+      { dia: '20" NB (508 mm OD)', thick: '12 mm', pit: [10, 10, 10], plate: '900×900×25 mm + 12× M27 J-Bolts', grade: 'M30 RCC' },
+    ];
+    const spec = poleSpecs[tier];
+    const [pitL, pitW, pitD] = spec.pit;
+    const concreteCuFt = pitL * pitW * pitD;
+    const concreteCuM = Number((concreteCuFt * 0.0283168).toFixed(1));
+    const isStack = mounting === 'GROUND_STACK';
+    civilRequirement = {
+      headline: isStack
+        ? `Ground plinth/ballast base + ${spec.grade} pad (${pitL} × ${pitW} × ${Math.max(3, Math.round(pitD / 2))} ft) or rear-braced frame`
+        : `${spec.dia} × ${spec.thick} MS Pipe • ${spec.grade} Pit ${pitL} × ${pitW} × ${pitD} ft (L×W×D)`,
+      primaryLabel: 'Recommended MS Pole',
+      primaryValue: `${spec.dia} × ${spec.thick} thick`,
+      secondaryLabel: 'RCC Foundation Pit',
+      secondaryValue: `${pitL} × ${pitW} × ${pitD} ft (${concreteCuFt} ft³ / ${concreteCuM} m³)`,
+      detail: `Baseplate: ${spec.plate}. Soil bearing assumption ≥150 kN/m²; ${windLoadKn > 0 ? `wind load ${f1(windLoadKn)} kN @${windSpeedKmh} km/h. ` : ''}Verify M-grade & rebar cage per IS 456 / IS 875.`,
+      poleDia: spec.dia,
+      poleThickness: spec.thick,
+      pitSizeFt: `${pitL} × ${pitW} × ${pitD} ft`,
+      concreteCuFt,
+      concreteCuM,
+    };
+  } else {
+    // Hanging / Truss Rigging (Rental)
+    const hoistPoints = Math.max(2, Math.ceil(safeWft / 8));
+    const pointLoadKg = Math.ceil((totalDeadLoadKg * 1.25) / hoistPoints);
+    const pointLoadKn = Number(((pointLoadKg * 9.81) / 1000).toFixed(2));
+    const hoistRating = pointLoadKg <= 450
+      ? '500 kg (0.5 Ton) Chain Hoist'
+      : pointLoadKg <= 900
+        ? '1,000 kg (1 Ton) Chain Hoist'
+        : '2,000 kg (2 Ton) Chain Hoist';
+    const trussSpec = safeWft > 20 ? '400×400 mm Box Truss (Al 6061-T6)' : '290×290 mm Box Truss (Al 6061-T6)';
+    clampQty = hoistPoints * 2;
+    clampLabel = 'Heavy-Duty Truss C/O-Clamps & Hanging Bars';
+    clampNote = `${hoistPoints} rigging points × 2 clamps (min. 5:1 rigging SWL)`;
+    safetyWireQty = hoistPoints * 2;
+    safetyWireSpec = '6 mm SS304 Secondary Safety Steel Wire Ropes (1 m rated slings)';
+    civilRequirement = {
+      headline: `${hoistPoints}× ${hoistRating} • Min. ${pointLoadKg} kg (${pointLoadKn} kN) per truss point`,
+      primaryLabel: 'Chain Hoists / Points',
+      primaryValue: `${hoistPoints}× Lifting Points (${hoistRating})`,
+      secondaryLabel: 'Min. Truss Point Load',
+      secondaryValue: `≥ ${pointLoadKg} kg (${pointLoadKn} kN) / point`,
+      detail: `Rigging beam: ${trussSpec}. Includes 1.25× dynamic/uneven load factor; enforce certified 5:1 WLL rigging shackles & dual safety steels on every hanging bar.`,
+      hoistPoints,
+      pointLoadKg,
+      pointLoadKn,
+      hoistRating,
+      trussSpec,
+    };
+  }
+
+  // Fasteners & Hardware List
+  const hardwareList = [
+    {
+      key: 'anchors',
+      label: category === 'TRUSS_HANGING' ? 'Rigging Shackles & Backup Anchors (M12)' : 'Heavy-Duty Anchor Fasteners',
+      spec: category === 'UNIPOLE'
+        ? `${anchorSpec} (bracket/frame) + Foundation J-Bolts`
+        : anchorSpec,
+      qty: `${anchorFastenerQty} pcs`,
+      count: anchorFastenerQty,
+      note: 'Approx. 1 fastener / 4 sq. ft. (min. 4)',
+    },
+    {
+      key: 'ms_pipe',
+      label: 'MS Box Pipe Frame Estimate',
+      spec: pipeProfile,
+      qty: `${msPipeRunningM} m`,
+      count: msPipeRunningM,
+      note: `~${msPipeStock6mLengths} stock lengths (6 m) • perimeter + grid + ${safeEnv === 'OUTDOOR' ? '15%' : '8%'} bracing`,
+    },
+    {
+      key: 'interlock',
+      label: interlockLabel,
+      spec: isMagneticFrame ? 'Front-service magnetic hold (4/module)' : 'Frame-to-cabinet / cabinet-to-cabinet locks',
+      qty: `${interlockQty} pcs`,
+      count: interlockQty,
+      note: isMagneticFrame ? '4 per LED module' : '4 per cabinet slot',
+    },
+    {
+      key: 'clamps',
+      label: clampLabel,
+      spec: safeEnv === 'OUTDOOR' ? 'Hot-dip galvanized / SS304' : 'Zinc-plated / painted MS',
+      qty: `${clampQty} pcs`,
+      count: clampQty,
+      note: clampNote,
+    },
+    {
+      key: 'safety_wires',
+      label: 'Safety Steel Wire Ropes',
+      spec: safetyWireSpec,
+      qty: `${safetyWireQty} pcs`,
+      count: safetyWireQty,
+      note: 'Secondary fall-arrest retention tethers',
+    },
+  ];
+
+  // Site Installation Equipment Checklist (driven by height & mounting type)
+  const equipmentChecklist = [
+    {
+      label: 'Heavy-Duty Hammer Drill (SDS-Plus)',
+      detail: 'With 12 mm / 16 mm masonry bits & blow-out pump for anchor holes',
+      required: true,
+    },
+    {
+      label: 'Laser Level & Precision Spirit Level',
+      detail: 'Flatness verification within ±1.0 mm across frame mullions',
+      required: true,
+    },
+  ];
+
+  if (category === 'WALL_MOUNT' || category === 'UNIPOLE') {
+    equipmentChecklist.push({
+      label: 'Welding Machine & Angle Grinder',
+      detail: 'For on-site MS box pipe frame fabrication, gussets & baseplates',
+      required: true,
+    });
+  }
+
+  if (category === 'UNIPOLE') {
+    equipmentChecklist.push({
+      label: 'Excavator / Earth Auger & Concrete Mixer',
+      detail: 'RCC foundation pit excavation, rebar cage & M25/M30 pouring',
+      required: true,
+    });
+    equipmentChecklist.push({
+      label: 'Mobile Crane / Hydra Lift',
+      detail: 'Safe erection of MS unipole & upper cabinet frame sections',
+      required: true,
+    });
+  }
+
+  if (category === 'TRUSS_HANGING') {
+    equipmentChecklist.push({
+      label: 'Chain Hoist Controller & Load Monitor',
+      detail: `Synchronized lift control across ${civilRequirement.hoistPoints} lifting points`,
+      required: true,
+    });
+    equipmentChecklist.push({
+      label: 'Certified Rigging Slings & Spansets',
+      detail: 'Rated round-slings, bow shackles & safety gloves for overhead crew',
+      required: true,
+    });
+  }
+
+  if (safeHft > 10 || category === 'UNIPOLE') {
+    equipmentChecklist.push({
+      label: 'Scaffolding / Scissor Lift',
+      detail: `Recommended for working height > 10 ft (screen height: ${f1(safeHft)} ft)`,
+      required: true,
+      highlight: true,
+    });
+  } else {
+    equipmentChecklist.push({
+      label: 'Heavy-Duty A-Frame Ladder / Mini Scaffold',
+      detail: `Sufficient for screen height ≤ 10 ft (${f1(safeHft)} ft)`,
+      required: true,
+    });
+  }
+
+  if (isMagneticFrame) {
+    equipmentChecklist.push({
+      label: 'Front-Service Vacuum Suction Tool',
+      detail: 'Damage-free magnetic LED module alignment & swap',
+      required: true,
+    });
+  }
+
+  if (safeEnv === 'OUTDOOR' || isMonsoon) {
+    equipmentChecklist.push({
+      label: 'Anti-Rust Primer & Neutral UV Silicone Gun',
+      detail: 'Zinc-chromate weld touch-up & IP65 perimeter weatherproofing',
+      required: true,
+    });
+  }
+
+  equipmentChecklist.push({
+    label: 'PPE, Torque Wrench & Safety Harness Kit',
+    detail: 'Hard hats, insulated gloves, full-body harness & torque verification',
+    required: true,
+  });
+
+  return {
+    mountingKey: mounting,
+    category,
+    categoryLabel,
+    env: safeEnv,
+    areaSqFt: Number(safeAreaFt.toFixed(1)),
+    cabinetWeightKg: Number(safeCabWt.toFixed(1)),
+    frameAllowancePct,
+    frameWeightKg,
+    totalDeadLoadKg,
+    loadPerSqFtKg,
+    loadPerSqMKg,
+    pipeProfile,
+    msPipeRunningM,
+    msPipeStock6mLengths,
+    anchorFastenerQty,
+    anchorSpec,
+    interlockQty,
+    clampQty,
+    safetyWireQty,
+    civilRequirement,
+    hardwareList,
+    equipmentChecklist,
+    disclaimer: STRUCTURAL_DISCLAIMER,
   };
 }
 

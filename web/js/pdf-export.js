@@ -528,42 +528,105 @@ async function renderPage1Canvas(report, quote, effBrand, state, logoImg) {
   }
 
   // ── SPARES KIT BOX ──────────────────────────────────────────────────────
+  const sparesH = 54;
   ctx.fillStyle = '#FFFFFF';
-  drawRoundRect(ctx, 28, y, 539, 60, 6);
+  drawRoundRect(ctx, 28, y, 539, sparesH, 6);
   ctx.fill();
   ctx.strokeStyle = '#CBD5E1';
   ctx.lineWidth = 0.8;
   ctx.stroke();
 
   ctx.save();
-  drawRoundRect(ctx, 28, y, 539, 60, 6);
+  drawRoundRect(ctx, 28, y, 539, sparesH, 6);
   ctx.clip();
   ctx.fillStyle = '#F1F5F9';
-  ctx.fillRect(28, y, 539, 18);
+  ctx.fillRect(28, y, 539, 16);
   ctx.strokeStyle = '#CBD5E1';
   ctx.lineWidth = 0.6;
   ctx.beginPath();
-  ctx.moveTo(28, y + 18);
-  ctx.lineTo(567, y + 18);
+  ctx.moveTo(28, y + 16);
+  ctx.lineTo(567, y + 16);
   ctx.stroke();
   ctx.restore();
 
   ctx.fillStyle = '#0B111E';
-  ctx.font = `700 8px ${FONT_SANS}`;
+  ctx.font = `700 7.7px ${FONT_SANS}`;
   ctx.textBaseline = 'middle';
-  ctx.fillText(truncateText(ctx, `RECOMMENDED FIELD SPARES KIT (${report.spares.scaleNote})`, 518), 37, y + 9.2);
+  ctx.fillText(truncateText(ctx, `RECOMMENDED FIELD SPARES KIT (${report.spares.scaleNote})`, 518), 37, y + 8.2);
 
   ctx.textBaseline = 'alphabetic';
   ctx.fillStyle = '#1E293B';
-  ctx.font = `700 7.6px ${FONT_SANS}`;
-  ctx.fillText(`• ${report.spares.modules}× LED Modules (same bin)`, 37, y + 32);
-  ctx.fillText(`• ${report.spares.smps}× SMPS Units`, 226, y + 32);
-  ctx.fillText(`• ${report.spares.rx}× Pre-flashed RX Cards`, 392, y + 32);
-  ctx.font = `400 7.4px ${FONT_SANS}`;
-  ctx.fillText(`• ${report.spares.hub75}× HUB75 Ribbons`, 37, y + 47);
-  ctx.fillText(`• ${report.spares.cat6}× Cat6 STP Cables`, 226, y + 47);
-  ctx.fillText(`• ${report.spares.kits}× SS304 / Sealant Kits`, 392, y + 47);
-  y += 68;
+  ctx.font = `700 7.4px ${FONT_SANS}`;
+  ctx.fillText(`• ${report.spares.modules}× LED Modules (same bin)`, 37, y + 29);
+  ctx.fillText(`• ${report.spares.smps}× SMPS Units`, 226, y + 29);
+  ctx.fillText(`• ${report.spares.rx}× Pre-flashed RX Cards`, 392, y + 29);
+  ctx.font = `400 7.2px ${FONT_SANS}`;
+  ctx.fillText(`• ${report.spares.hub75}× HUB75 Ribbons`, 37, y + 43);
+  ctx.fillText(`• ${report.spares.cat6}× Cat6 STP Cables`, 226, y + 43);
+  ctx.fillText(`• ${report.spares.kits}× SS304 / Sealant Kits`, 392, y + 43);
+  y += sparesH + 6;
+
+  // ── STRUCTURAL LOAD, MOUNTING & HARDWARE BOX ────────────────────────────
+  if (report.structuralLoad) {
+    const sl = report.structuralLoad;
+    const cv = sl.civilRequirement || {};
+    const structH = 82;
+    ctx.fillStyle = '#FFFFFF';
+    drawRoundRect(ctx, 28, y, 539, structH, 6);
+    ctx.fill();
+    ctx.strokeStyle = '#F59E0B';
+    ctx.lineWidth = 0.85;
+    ctx.stroke();
+
+    ctx.save();
+    drawRoundRect(ctx, 28, y, 539, structH, 6);
+    ctx.clip();
+    ctx.fillStyle = '#FFFBEB';
+    ctx.fillRect(28, y, 539, 16);
+    ctx.strokeStyle = '#FDE68A';
+    ctx.lineWidth = 0.6;
+    ctx.beginPath();
+    ctx.moveTo(28, y + 16);
+    ctx.lineTo(567, y + 16);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.fillStyle = '#92400E';
+    ctx.font = `700 7.6px ${FONT_SANS}`;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillText(
+      truncateText(ctx, `STRUCTURAL LOAD, MOUNTING & HARDWARE (${sl.categoryLabel.toUpperCase()} • +${sl.frameAllowancePct}% MS FRAME)`, 520),
+      37,
+      y + 8.2,
+    );
+
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = '#0F172A';
+    ctx.font = `700 7.1px ${FONT_SANS}`;
+    ctx.fillText(truncateText(ctx, `Dead Load: ${f1(sl.totalDeadLoadKg)} kg (Cab ${f1(sl.cabinetWeightKg)} + MS ${f1(sl.frameWeightKg)} kg • ${f1(sl.loadPerSqFtKg)} kg/ft²)`, 262), 37, y + 28);
+    ctx.fillText(truncateText(ctx, `${cv.primaryLabel || 'Civil Req'}: ${cv.primaryValue || ''}`, 254), 305, y + 28);
+
+    ctx.fillStyle = '#1E293B';
+    ctx.font = `400 6.9px ${FONT_SANS}`;
+    ctx.fillText(truncateText(ctx, `MS Pipe: ${sl.msPipeRunningM} m (${sl.pipeProfile}) • ~${sl.msPipeStock6mLengths}× 6m lengths`, 262), 37, y + 40);
+    ctx.fillText(truncateText(ctx, `${cv.secondaryLabel || 'Capacity'}: ${cv.secondaryValue || ''}`, 254), 305, y + 40);
+
+    ctx.fillText(
+      truncateText(ctx, `Hardware: ${sl.anchorFastenerQty}× M12×100mm Anchors • ${sl.interlockQty}× Interlocks • ${sl.clampQty}× Clamps/Patti • ${sl.safetyWireQty}× Safety Wire Ropes`, 522),
+      37,
+      y + 52,
+    );
+    const toolNames = (sl.equipmentChecklist || []).map((t) => t.label).join(' • ');
+    ctx.fillStyle = '#334155';
+    ctx.font = `400 6.5px ${FONT_SANS}`;
+    ctx.fillText(truncateText(ctx, `Equipment: ${toolNames}`, 522), 37, y + 63);
+
+    ctx.fillStyle = '#B45309';
+    ctx.font = `700 6.1px ${FONT_SANS}`;
+    ctx.fillText(truncateText(ctx, sl.disclaimer || '', 522), 37, y + 74);
+    y += structH + 6;
+  }
 
   // ── COMMERCIAL SUMMARY TABLE ────────────────────────────────────────────
   const pricingRows = quote.isInternalView
@@ -582,7 +645,9 @@ async function renderPage1Canvas(report, quote, effBrand, state, logoImg) {
         ['Recommended Field Spares Kit', formatMoney(quote.spr + quote.margin * 0.04, quote.currency), '#1E293B', false],
       ];
 
-  const pricingH = 26 + pricingRows.length * 14.2 + 64;
+  const availablePricingH = Math.max(122, footerTop - y - 6);
+  const pricingRowStep = Math.min(13.2, Math.max(10.5, (availablePricingH - 82) / Math.max(1, pricingRows.length)));
+  const pricingH = Math.min(availablePricingH, 28 + pricingRows.length * pricingRowStep + 56);
   ctx.fillStyle = '#FFFFFF';
   drawRoundRect(ctx, 28, y, 539, pricingH, 6);
   ctx.fill();
@@ -594,62 +659,63 @@ async function renderPage1Canvas(report, quote, effBrand, state, logoImg) {
   drawRoundRect(ctx, 28, y, 539, pricingH, 6);
   ctx.clip();
   ctx.fillStyle = '#F1F5F9';
-  ctx.fillRect(28, y, 539, 19);
+  ctx.fillRect(28, y, 539, 18);
   ctx.strokeStyle = '#CBD5E1';
   ctx.lineWidth = 0.6;
   ctx.beginPath();
-  ctx.moveTo(28, y + 19);
-  ctx.lineTo(567, y + 19);
+  ctx.moveTo(28, y + 18);
+  ctx.lineTo(567, y + 18);
   ctx.stroke();
   ctx.restore();
 
   ctx.fillStyle = '#0B111E';
-  ctx.font = `700 8.2px ${FONT_SANS}`;
+  ctx.font = `700 8px ${FONT_SANS}`;
   ctx.textBaseline = 'middle';
-  ctx.fillText(`COMMERCIAL SUMMARY (${quote.currency} • HSN ${state.brand.hsnCode || '8528'})`, 37, y + 9.6);
+  ctx.fillText(`COMMERCIAL SUMMARY (${quote.currency} • HSN ${state.brand.hsnCode || '8528'})`, 37, y + 9.2);
 
   ctx.textBaseline = 'alphabetic';
-  let py = y + 32;
+  let py = y + 29;
   for (const [label, val, col, isBold] of pricingRows) {
     ctx.textAlign = 'left';
     ctx.fillStyle = isBold ? col : '#1E293B';
-    ctx.font = `${isBold ? '700' : '400'} 7.9px ${FONT_SANS}`;
+    ctx.font = `${isBold ? '700' : '400'} 7.6px ${FONT_SANS}`;
     ctx.fillText(truncateText(ctx, label, 370), 37, py);
 
     ctx.textAlign = 'right';
     ctx.fillStyle = col;
-    ctx.font = `700 8.1px ${FONT_MONO}`;
+    ctx.font = `700 7.8px ${FONT_MONO}`;
     ctx.fillText(val, 557, py);
-    py += 14.2;
+    py += pricingRowStep;
   }
 
   ctx.strokeStyle = '#CBD5E1';
   ctx.lineWidth = 0.7;
   ctx.beginPath();
-  ctx.moveTo(37, py - 9);
-  ctx.lineTo(557, py - 9);
+  ctx.moveTo(37, py - 6.5);
+  ctx.lineTo(557, py - 6.5);
   ctx.stroke();
 
   ctx.textAlign = 'left';
   ctx.fillStyle = '#0F172A';
-  ctx.font = `700 8px ${FONT_SANS}`;
-  ctx.fillText(`Subtotal (Ex-GST) • ~${formatMoney(quote.ratePerSqFt, quote.currency)}/ft²`, 37, py + 2);
+  ctx.font = `700 7.8px ${FONT_SANS}`;
+  ctx.fillText(`Subtotal (Ex-GST) • ~${formatMoney(quote.ratePerSqFt, quote.currency)}/ft²`, 37, py + 3);
   ctx.textAlign = 'right';
-  ctx.font = `700 8.2px ${FONT_MONO}`;
-  ctx.fillText(formatMoney(quote.subtotal, quote.currency), 557, py + 2);
-  py += 14;
+  ctx.font = `700 8px ${FONT_MONO}`;
+  ctx.fillText(formatMoney(quote.subtotal, quote.currency), 557, py + 3);
+  py += 13;
 
   ctx.textAlign = 'left';
   ctx.fillStyle = '#334155';
-  ctx.font = `400 7.7px ${FONT_SANS}`;
+  ctx.font = `400 7.4px ${FONT_SANS}`;
   ctx.fillText(truncateText(ctx, `GST (${f0(quote.gstPct)}% — ${state.brand.gstNote || ''})`, 390), 37, py + 2);
   ctx.textAlign = 'right';
-  ctx.font = `700 8px ${FONT_MONO}`;
+  ctx.font = `700 7.8px ${FONT_MONO}`;
   ctx.fillText(formatMoney(quote.gst, quote.currency), 557, py + 2);
-  py += 12;
+  py += 9;
 
+  const totalBarH = Math.min(24, Math.max(19, (y + pricingH) - py - 5));
   ctx.fillStyle = '#ECFDF5';
-  drawRoundRect(ctx, 35, py, 524, 24, 4);
+  drawRoundRect(ctx, 35, py, 524, totalBarH, 4);
   ctx.fill();
   ctx.strokeStyle = '#059669';
   ctx.lineWidth = 0.9;
@@ -657,11 +723,11 @@ async function renderPage1Canvas(report, quote, effBrand, state, logoImg) {
   ctx.fillStyle = '#065F46';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.font = `800 10.5px ${FONT_SANS}`;
-  ctx.fillText('TOTAL PAYABLE (INC. GST)', 44, py + 12.2);
+  ctx.font = `800 10px ${FONT_SANS}`;
+  ctx.fillText('TOTAL PAYABLE (INC. GST)', 44, py + totalBarH * 0.5 + 0.5);
   ctx.textAlign = 'right';
-  ctx.font = `800 11px ${FONT_MONO}`;
-  ctx.fillText(formatMoney(quote.grandTotal, quote.currency), 550, py + 12.2);
+  ctx.font = `800 10.6px ${FONT_MONO}`;
+  ctx.fillText(formatMoney(quote.grandTotal, quote.currency), 550, py + totalBarH * 0.5 + 0.5);
 
   // ── FOOTER, BRAND, QR & LOCKED ATTRIBUTION ──────────────────────────────
   ctx.textBaseline = 'alphabetic';
@@ -1032,9 +1098,180 @@ export function buildRasterPdfBytes(jpegPages, meta = {}) {
   return out;
 }
 
+async function renderStructuralAppendixPageCanvas(report, effBrand, state, logoImg, renderStructuralSnapshotFn, pageNum, totalPages) {
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(LOGICAL_W * RASTER_SCALE);
+  canvas.height = Math.round(LOGICAL_H * RASTER_SCALE);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.scale(RASTER_SCALE, RASTER_SCALE);
+
+  const brandName = effBrand.displayName || LOCKED_CMS_WATERMARK.companyTitle;
+  const gstinText = effBrand.gstin || state.brand.gstin || '';
+  const sl = report.structuralLoad || {};
+  const cv = sl.civilRequirement || {};
+  const footerTop = 740;
+
+  // Header bar
+  ctx.fillStyle = '#0B111E';
+  ctx.fillRect(0, 0, LOGICAL_W, 70);
+  ctx.fillStyle = '#F59E0B';
+  ctx.fillRect(0, 66, LOGICAL_W, 4);
+
+  let textX = 28;
+  if (logoImg) {
+    ctx.fillStyle = '#FFFFFF';
+    drawRoundRect(ctx, 26, 12, 42, 42, 6);
+    ctx.fill();
+    ctx.drawImage(logoImg, 28, 14, 38, 38);
+    textX = 78;
+  }
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `800 13px ${FONT_SANS}`;
+  ctx.fillText('Structural 3D Drawing & Technical Appendix', textX, 31);
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = `400 7.9px ${FONT_SANS}`;
+  ctx.fillText(
+    truncateText(ctx, `${state.pricing.clientName} • ${sl.categoryLabel || ''} • ${f2(report.exactWft)}×${f2(report.exactHft)} ft (${report.env})`, 365),
+    textX,
+    47,
+  );
+
+  ctx.fillStyle = '#F59E0B';
+  drawRoundRect(ctx, 470, 16, 97, 20, 10);
+  ctx.fill();
+  ctx.fillStyle = '#0B111E';
+  ctx.font = `800 7.3px ${FONT_SANS}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`PAGE ${pageNum} OF ${totalPages}`, 518.5, 26.2);
+
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = `500 8px ${FONT_SANS}`;
+  ctx.fillText(`Ref: ${state.pricing.quoteRef}`, 567, 50);
+
+  let y = 84;
+  // Main Isometric 3D CAD Blueprint Snapshot
+  const clearanceFt = Number(state.input?.groundClearanceFt) || 12;
+  const isoUrl = renderStructuralSnapshotFn
+    ? renderStructuralSnapshotFn(report, { preset: 'ISO', groundClearanceFt: clearanceFt }, 1120, 620)
+    : '';
+  const sideUrl = renderStructuralSnapshotFn
+    ? renderStructuralSnapshotFn(report, { preset: 'SIDE', groundClearanceFt: clearanceFt }, 640, 380)
+    : '';
+  const frontUrl = renderStructuralSnapshotFn
+    ? renderStructuralSnapshotFn(report, { preset: 'FRONT', groundClearanceFt: clearanceFt }, 640, 380)
+    : '';
+
+  const isoImg = await loadImageSafe(isoUrl);
+  ctx.fillStyle = '#060D1A';
+  drawRoundRect(ctx, 28, y, 539, 282, 7);
+  ctx.fill();
+  ctx.save();
+  drawRoundRect(ctx, 28, y, 539, 282, 7);
+  ctx.clip();
+  if (isoImg) ctx.drawImage(isoImg, 28, y, 539, 282);
+  ctx.restore();
+  ctx.strokeStyle = '#38BDF8';
+  ctx.lineWidth = 1;
+  drawRoundRect(ctx, 28, y, 539, 282, 7);
+  ctx.stroke();
+  y += 290;
+
+  // Front + Side Orthographic Mini Views
+  const miniViews = [
+    { url: frontUrl, title: 'FRONT ELEVATION VIEW', x: 28 },
+    { url: sideUrl, title: 'SIDE PROFILE SECTION', x: 303 },
+  ];
+  for (const mv of miniViews) {
+    const img = await loadImageSafe(mv.url);
+    ctx.fillStyle = '#060D1A';
+    drawRoundRect(ctx, mv.x, y, 264, 146, 6);
+    ctx.fill();
+    ctx.save();
+    drawRoundRect(ctx, mv.x, y, 264, 146, 6);
+    ctx.clip();
+    if (img) ctx.drawImage(img, mv.x, y, 264, 146);
+    ctx.restore();
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.lineWidth = 0.8;
+    drawRoundRect(ctx, mv.x, y, 264, 146, 6);
+    ctx.stroke();
+  }
+  y += 156;
+
+  // 2-Column Structural Load & Fasteners Summary
+  drawSectionBox(ctx, 28, y, 264, 118, 'Structural Load & Civil Basis', [
+    ['Mounting Mode', sl.categoryLabel || 'Wall Mounted'],
+    ['Cabinet Weight', `${f1(sl.cabinetWeightKg || 0)} kg`],
+    ['Est. MS Frame', `+${f1(sl.frameWeightKg || 0)} kg (+${sl.frameAllowancePct || 30}%)`],
+    ['Total Dead Load', `${f1(sl.totalDeadLoadKg || 0)} kg (${f1(sl.loadPerSqFtKg || 0)} kg/ft²)`],
+    [cv.primaryLabel || 'Civil Req.', cv.primaryValue || '—'],
+    [cv.secondaryLabel || 'Load Cap.', cv.secondaryValue || '—'],
+    ['Wind Load', report.windLoadKn > 0 ? `${f1(report.windLoadKn)} kN @${report.windSpeedKmh} km/h` : 'Indoor (0 kN)'],
+  ]);
+
+  drawSectionBox(ctx, 303, y, 264, 118, 'Fasteners & Hardware Schedule', (sl.hardwareList || []).slice(0, 5).map((hw) => [
+    hw.label.replace(/\([^)]*\)/g, '').trim(),
+    `${hw.qty}`,
+  ]));
+  y += 126;
+
+  // Site Installation Equipment Checklist Strip
+  ctx.fillStyle = '#F8FAFC';
+  drawRoundRect(ctx, 28, y, 539, 44, 6);
+  ctx.fill();
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 0.8;
+  ctx.stroke();
+  ctx.fillStyle = '#0B111E';
+  ctx.font = `700 7.4px ${FONT_SANS}`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText('REQUIRED SITE INSTALLATION EQUIPMENT CHECKLIST:', 37, y + 13);
+  ctx.fillStyle = '#334155';
+  ctx.font = `400 7.1px ${FONT_SANS}`;
+  const toolLine = (sl.equipmentChecklist || []).map((t) => `✓ ${t.label}`).join('   •   ');
+  ctx.fillText(truncateText(ctx, toolLine, 520), 37, y + 26);
+  ctx.fillStyle = '#B45309';
+  ctx.font = `700 6.5px ${FONT_SANS}`;
+  ctx.fillText(truncateText(ctx, sl.disclaimer || '', 520), 37, y + 38);
+
+  // Footer + Locked Attribution
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 0.8;
+  ctx.beginPath();
+  ctx.moveTo(28, footerTop);
+  ctx.lineTo(567, footerTop);
+  ctx.stroke();
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#475569';
+  ctx.font = `400 7.4px ${FONT_SANS}`;
+  ctx.fillText(
+    truncateText(ctx, `${brandName}${gstinText ? ` • GSTIN: ${gstinText}` : ''} • ${state.brand.phone || ''} • ${state.brand.website || ''}`, 520),
+    28,
+    footerTop + 16,
+  );
+  ctx.fillStyle = '#B45309';
+  ctx.font = `700 7.3px ${FONT_SANS}`;
+  ctx.fillText(truncateText(ctx, sl.disclaimer || report.disclaimer || '', 520), 28, footerTop + 30);
+  drawLockedAttributionFooter(ctx, 28, footerTop + 46);
+
+  // Mandatory Locked Connect Media Solutions Watermark on Appendix Page
+  drawLockedWatermarkOnCanvas(ctx, LOGICAL_W, LOGICAL_H);
+  return canvas;
+}
+
 /**
- * Generates a flattened, rasterized PDF Blob containing Page 1 (and optional Page 2 3D/BOM)
- * with the locked Connect Media Solutions diagonal watermark baked into every page.
+ * Generates a flattened, rasterized PDF Blob containing Page 1, optional Page 2 3D/BOM,
+ * and optional Structural 3D Drawing Technical Appendix page, all with the locked
+ * Connect Media Solutions diagonal watermark baked into every page.
  */
 export async function renderFlattenedQuotePdfBlob({
   report,
@@ -1043,16 +1280,36 @@ export async function renderFlattenedQuotePdfBlob({
   state,
   logoSrc,
   renderSnapshotFn,
+  renderStructuralSnapshotFn,
 }) {
   const logoImg = await loadImageSafe(logoSrc);
+  const include3d = Boolean(state.pricing.include3dViews);
+  const includeStruct3d = Boolean(state.pricing.includeStructural3d && renderStructuralSnapshotFn);
+  const totalPages = 1 + (include3d ? 1 : 0) + (includeStruct3d ? 1 : 0);
+
   const p1Canvas = await renderPage1Canvas(report, quote, effBrand, state, logoImg);
   const p1Bytes = await canvasToJpegBytes(p1Canvas, 0.91);
   const pages = [{ bytes: p1Bytes, width: p1Canvas.width, height: p1Canvas.height }];
 
-  if (state.pricing.include3dViews) {
+  if (include3d) {
     const p2Canvas = await renderPage2Canvas(report, effBrand, state, logoImg, renderSnapshotFn);
     const p2Bytes = await canvasToJpegBytes(p2Canvas, 0.90);
     pages.push({ bytes: p2Bytes, width: p2Canvas.width, height: p2Canvas.height });
+  }
+
+  if (includeStruct3d) {
+    const appPageNum = include3d ? 3 : 2;
+    const p3Canvas = await renderStructuralAppendixPageCanvas(
+      report,
+      effBrand,
+      state,
+      logoImg,
+      renderStructuralSnapshotFn,
+      appPageNum,
+      totalPages,
+    );
+    const p3Bytes = await canvasToJpegBytes(p3Canvas, 0.90);
+    pages.push({ bytes: p3Bytes, width: p3Canvas.width, height: p3Canvas.height });
   }
 
   const pdfBytes = buildRasterPdfBytes(pages, {
