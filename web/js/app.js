@@ -300,7 +300,7 @@ function syncEntitlementDebugObject() {
     error: d.profileError || d.getUserError || d.getSessionError || null,
     lastEvent: d.lastEvent,
     lastCheckedAt: d.lastCheckedAt,
-    swCache: 'led-wallpro-v16',
+    swCache: 'led-wallpro-v17',
   };
 }
 

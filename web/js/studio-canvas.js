@@ -28,13 +28,14 @@ function sizeCanvasHiDpi(canvas) {
  * Interactive Zoom/Pan Cabinet Matrix Canvas Viewport.
  * Returns controller API: { fit, zoomIn, zoomOut, setOptions, setLayout, setSelected, destroy }.
  */
-export function mountMatrixViewport(canvas, initialLayout, initialOptions = {}, onInspectCell = null) {
+export function mountMatrixViewport(canvas, initialLayout, initialOptions = {}, onInspectCell = null, onMutateCells = null) {
   let layout = initialLayout;
   let opts = {
     showLabels: true,
     showDataRuns: true,
     showPowerRuns: false,
     showSeams: true,
+    editMode: false,
     selectedCellId: null,
     ...initialOptions,
   };
@@ -44,12 +45,19 @@ export function mountMatrixViewport(canvas, initialLayout, initialOptions = {}, 
   let panY = 0;
   let baseScale = 1;
   let dragging = false;
+  let dragCell = null;
+  let dragStartWorld = { x: 0, y: 0 };
+  let dragCurOffset = { dx: 0, dy: 0 };
+  let snapGuides = { x: null, y: null };
+  let swapTargetId = null;
   let movedDist = 0;
   let lastX = 0;
   let lastY = 0;
   const activePointers = new Map();
   let lastPinchDist = 0;
   let destroyed = false;
+
+  const SNAP_MM = 110;
 
   function computeFit() {
     const rect = canvas.getBoundingClientRect();
@@ -66,6 +74,62 @@ export function mountMatrixViewport(canvas, initialLayout, initialOptions = {}, 
 
   function worldScale() {
     return baseScale * scale;
+  }
+
+  function clientToWorld(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const mx = clientX - rect.left;
+    const my = clientY - rect.top;
+    const s = worldScale();
+    return {
+      x: (mx - panX) / Math.max(1e-6, s),
+      y: (my - panY) / Math.max(1e-6, s),
+    };
+  }
+
+  function computeMagneticSnap(cell, candX, candY) {
+    const otherCells = (layout?.cells || []).filter((c) => c.id !== cell.id);
+    const xTargets = [0];
+    const yTargets = [0];
+    otherCells.forEach((o) => {
+      xTargets.push(o.xMm, o.xMm + o.wMm);
+      yTargets.push(o.yMm, o.yMm + o.hMm);
+    });
+
+    let snappedX = candX;
+    let bestDx = SNAP_MM;
+    let guideX = null;
+    for (const tx of xTargets) {
+      const dLeft = Math.abs(candX - tx);
+      if (dLeft < bestDx) { bestDx = dLeft; snappedX = tx; guideX = tx; }
+      const dRight = Math.abs((candX + cell.wMm) - tx);
+      if (dRight < bestDx) { bestDx = dRight; snappedX = tx - cell.wMm; guideX = tx; }
+    }
+
+    let snappedY = candY;
+    let bestDy = SNAP_MM;
+    let guideY = null;
+    for (const ty of yTargets) {
+      const dTop = Math.abs(candY - ty);
+      if (dTop < bestDy) { bestDy = dTop; snappedY = ty; guideY = ty; }
+      const dBot = Math.abs((candY + cell.hMm) - ty);
+      if (dBot < bestDy) { bestDy = dBot; snappedY = ty - cell.hMm; guideY = ty; }
+    }
+
+    return {
+      xMm: Math.round(snappedX),
+      yMm: Math.round(snappedY),
+      guideX,
+      guideY,
+    };
+  }
+
+  function findSwapTarget(cell, candX, candY) {
+    const cx = candX + cell.wMm * 0.5;
+    const cy = candY + cell.hMm * 0.5;
+    return (layout?.cells || []).find(
+      (o) => o.id !== cell.id && cx >= o.xMm && cx <= o.xMm + o.wMm && cy >= o.yMm && cy <= o.yMm + o.hMm,
+    ) || null;
   }
 
   function draw() {
@@ -94,13 +158,27 @@ export function mountMatrixViewport(canvas, initialLayout, initialOptions = {}, 
     const totalPxH = layout.totalHMm * s;
 
     // Outer wall frame shadow
-    ctx.fillStyle = 'rgba(0, 209, 255, 0.08)';
+    ctx.fillStyle = layout.isExactMatch ? 'rgba(34, 197, 94, 0.08)' : 'rgba(0, 209, 255, 0.08)';
     ctx.fillRect(panX - 4, panY - 4, totalPxW + 8, totalPxH + 8);
+
+    // Draw target bounding box dashed outline when layout differs from target
+    if (layout.targetWMm > 0 && layout.targetHMm > 0 && !layout.isExactMatch) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 176, 32, 0.6)';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([6, 4]);
+      ctx.strokeRect(panX, panY, layout.targetWMm * s, layout.targetHMm * s);
+      ctx.restore();
+    }
 
     // Draw each cabinet cell
     for (const cell of layout.cells) {
-      const x = panX + cell.xMm * s;
-      const y = panY + cell.yMm * s;
+      const isDragged = dragCell && dragCell.id === cell.id && movedDist >= 6;
+      const isSwapTarget = swapTargetId && swapTargetId === cell.id;
+      const drawXmm = isDragged ? cell.xMm + dragCurOffset.dx : cell.xMm;
+      const drawYmm = isDragged ? cell.yMm + dragCurOffset.dy : cell.yMm;
+      const x = panX + drawXmm * s;
+      const y = panY + drawYmm * s;
       const cw = cell.wMm * s;
       const ch = cell.hMm * s;
       if (x + cw < -40 || x > w + 40 || y + ch < -40 || y > h + 40) continue;
@@ -108,57 +186,82 @@ export function mountMatrixViewport(canvas, initialLayout, initialOptions = {}, 
       const isSelected = opts.selectedCellId && opts.selectedCellId === cell.id;
       const portCol = PORT_COLORS[cell.portIdx % PORT_COLORS.length];
 
-      // Cell fill distinguishes primary vs secondary cabinet in Mixed mode
-      if (isSelected) {
+      ctx.save();
+      if (isDragged) ctx.globalAlpha = 0.88;
+
+      if (isSwapTarget) {
+        ctx.fillStyle = 'rgba(34, 197, 94, 0.34)';
+      } else if (isSelected) {
         ctx.fillStyle = 'rgba(0, 209, 255, 0.36)';
       } else if (opts.showDataRuns) {
-        ctx.fillStyle = cell.isSecondary ? 'rgba(255, 176, 32, 0.22)' : `${portCol}26`;
+        ctx.fillStyle = cell.isSecondary ? 'rgba(255, 176, 32, 0.24)' : `${portCol}28`;
       } else {
-        ctx.fillStyle = cell.isSecondary ? 'rgba(255, 176, 32, 0.24)' : 'rgba(18, 33, 52, 0.92)';
+        ctx.fillStyle = cell.isSecondary ? 'rgba(255, 176, 32, 0.26)' : 'rgba(18, 33, 52, 0.92)';
       }
       ctx.fillRect(x, y, cw, ch);
 
-      // Subtle inner bevel highlight
-      if (opts.showSeams) {
-        ctx.strokeStyle = isSelected
-          ? '#FFFFFF'
-          : (cell.isSecondary ? '#FFB020' : 'rgba(0, 209, 255, 0.62)');
-        ctx.lineWidth = isSelected ? 2.2 : (Math.min(cw, ch) > 22 ? 1.15 : 0.7);
+      if (opts.showSeams || isSwapTarget || isDragged) {
+        ctx.strokeStyle = isSwapTarget
+          ? '#22C55E'
+          : (isSelected || isDragged ? '#FFFFFF' : (cell.isSecondary ? '#FFB020' : 'rgba(0, 209, 255, 0.68)'));
+        ctx.lineWidth = (isSelected || isSwapTarget || isDragged) ? 2.4 : (Math.min(cw, ch) > 22 ? 1.15 : 0.7);
         ctx.strokeRect(x + 0.5, y + 0.5, Math.max(0, cw - 1), Math.max(0, ch - 1));
       }
 
-      // Inner LED pixel micro-hint on zoomed cells
       if (cw > 52 && ch > 38) {
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
         ctx.lineWidth = 0.6;
         ctx.strokeRect(x + 4, y + 4, cw - 8, ch - 8);
       }
 
-      // Cabinet grid label
       if (opts.showLabels && cw >= 28 && ch >= 20) {
-        ctx.fillStyle = isSelected ? '#FFFFFF' : '#E2E8F0';
+        ctx.fillStyle = isSelected || isDragged ? '#FFFFFF' : '#E2E8F0';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         const fontSize = Math.max(8, Math.min(12, Math.floor(Math.min(cw / 5.2, ch / 2.8))));
         ctx.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
         if (cw >= 58 && ch >= 40) {
-          ctx.fillText(cell.id, x + cw * 0.5, y + ch * 0.36);
+          ctx.fillText(cell.id, x + cw * 0.5, y + ch * 0.34);
           ctx.fillStyle = cell.isSecondary ? '#FDE68A' : '#7DD3FC';
           ctx.font = `600 ${Math.max(7, fontSize - 2)}px system-ui, sans-serif`;
-          ctx.fillText(`${cell.wMm}×${cell.hMm}`, x + cw * 0.5, y + ch * 0.62);
+          ctx.fillText(`${cell.wMm}×${cell.hMm}`, x + cw * 0.5, y + ch * 0.6);
           if (cw >= 78 && ch >= 58) {
             ctx.fillStyle = 'rgba(148, 163, 184, 0.9)';
             ctx.font = `500 ${Math.max(7, fontSize - 3)}px ui-monospace, monospace`;
-            ctx.fillText(`P${cell.portIdx + 1} • AC${cell.powerGroupIdx + 1}`, x + cw * 0.5, y + ch * 0.81);
+            ctx.fillText(`P${cell.portIdx + 1} • AC${cell.powerGroupIdx + 1}`, x + cw * 0.5, y + ch * 0.8);
           }
         } else {
           ctx.fillText(cell.id, x + cw * 0.5, y + ch * 0.5);
         }
       }
+      ctx.restore();
+    }
+
+    // Magnetic snap guide lines during cabinet drag
+    if (dragCell && movedDist >= 6 && !swapTargetId) {
+      ctx.save();
+      ctx.strokeStyle = '#00D1FF';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([4, 4]);
+      if (snapGuides.x !== null) {
+        const sx = panX + snapGuides.x * s;
+        ctx.beginPath();
+        ctx.moveTo(sx, 0);
+        ctx.lineTo(sx, h);
+        ctx.stroke();
+      }
+      if (snapGuides.y !== null) {
+        const sy = panY + snapGuides.y * s;
+        ctx.beginPath();
+        ctx.moveTo(0, sy);
+        ctx.lineTo(w, sy);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     // Serpentine Data Run Overlay (Cat6 Ethernet port chains)
-    if (opts.showDataRuns && layout.cells.length > 1) {
+    if (opts.showDataRuns && layout.cells.length > 1 && !dragCell) {
       const byPort = new Map();
       layout.cells.forEach((cell) => {
         if (!byPort.has(cell.portIdx)) byPort.set(cell.portIdx, []);
@@ -180,7 +283,6 @@ export function mountMatrixViewport(canvas, initialLayout, initialOptions = {}, 
         });
         ctx.stroke();
 
-        // Start port pill
         const first = group[0];
         const fx = panX + (first.xMm + first.wMm * 0.5) * s;
         const fy = panY + (first.yMm + first.hMm * 0.5) * s;
@@ -193,7 +295,7 @@ export function mountMatrixViewport(canvas, initialLayout, initialOptions = {}, 
     }
 
     // AC Power Run Overlay (dashed amber branch groups)
-    if (opts.showPowerRuns && layout.cells.length > 0) {
+    if (opts.showPowerRuns && layout.cells.length > 0 && !dragCell) {
       const byPwr = new Map();
       layout.cells.forEach((cell) => {
         if (!byPwr.has(cell.powerGroupIdx)) byPwr.set(cell.powerGroupIdx, []);
@@ -219,12 +321,12 @@ export function mountMatrixViewport(canvas, initialLayout, initialOptions = {}, 
     }
 
     // Outer dimension ruler callouts
-    ctx.fillStyle = '#7DD3FC';
+    ctx.fillStyle = layout.isExactMatch ? '#4ADE80' : '#7DD3FC';
     ctx.font = '700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
     ctx.fillText(
-      `${(layout.totalWMm / 1000).toFixed(2)} m (${layout.totalWFt.toFixed(2)} ft) • ${layout.totalResW} px`,
+      `${layout.totalWMm} mm (${layout.totalWFt.toFixed(2)} ft) • ${layout.totalResW} px`,
       panX + totalPxW * 0.5,
       Math.max(16, panY - 8),
     );
@@ -234,7 +336,7 @@ export function mountMatrixViewport(canvas, initialLayout, initialOptions = {}, 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
     ctx.fillText(
-      `${(layout.totalHMm / 1000).toFixed(2)} m (${layout.totalHFt.toFixed(2)} ft) • ${layout.totalResH} px`,
+      `${layout.totalHMm} mm (${layout.totalHFt.toFixed(2)} ft) • ${layout.totalResH} px`,
       0,
       0,
     );
@@ -254,13 +356,8 @@ export function mountMatrixViewport(canvas, initialLayout, initialOptions = {}, 
   }
 
   function hitTest(clientX, clientY) {
-    const rect = canvas.getBoundingClientRect();
-    const mx = clientX - rect.left;
-    const my = clientY - rect.top;
-    const s = worldScale();
-    const wx = (mx - panX) / Math.max(1e-6, s);
-    const wy = (my - panY) / Math.max(1e-6, s);
-    return layout.cells.find((c) => wx >= c.xMm && wx <= c.xMm + c.wMm && wy >= c.yMm && wy <= c.yMm + c.hMm) || null;
+    const pt = clientToWorld(clientX, clientY);
+    return (layout?.cells || []).find((c) => pt.x >= c.xMm && pt.x <= c.xMm + c.wMm && pt.y >= c.yMm && pt.y <= c.yMm + c.hMm) || null;
   }
 
   const onPointerDown = (e) => {
@@ -271,7 +368,22 @@ export function mountMatrixViewport(canvas, initialLayout, initialOptions = {}, 
       movedDist = 0;
       lastX = e.clientX;
       lastY = e.clientY;
+      dragCell = null;
+      swapTargetId = null;
+      snapGuides = { x: null, y: null };
+      if (opts.editMode && typeof onMutateCells === 'function') {
+        const hit = hitTest(e.clientX, e.clientY);
+        if (hit) {
+          dragCell = hit;
+          dragStartWorld = clientToWorld(e.clientX, e.clientY);
+          dragCurOffset = { dx: 0, dy: 0 };
+          opts.selectedCellId = hit.id;
+          draw();
+        }
+      }
     } else if (activePointers.size === 2) {
+      dragCell = null;
+      swapTargetId = null;
       const pts = Array.from(activePointers.values());
       lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
     }
@@ -293,19 +405,76 @@ export function mountMatrixViewport(canvas, initialLayout, initialOptions = {}, 
       return;
     }
     if (!dragging) return;
-    const dx = e.clientX - lastX;
-    const dy = e.clientY - lastY;
-    movedDist += Math.hypot(dx, dy);
+    const dxScreen = e.clientX - lastX;
+    const dyScreen = e.clientY - lastY;
+    movedDist += Math.hypot(dxScreen, dyScreen);
     lastX = e.clientX;
     lastY = e.clientY;
-    panX += dx;
-    panY += dy;
+
+    if (dragCell) {
+      const curW = clientToWorld(e.clientX, e.clientY);
+      const rawX = dragCell.xMm + (curW.x - dragStartWorld.x);
+      const rawY = dragCell.yMm + (curW.y - dragStartWorld.y);
+      const swapHit = findSwapTarget(dragCell, rawX, rawY);
+      if (swapHit) {
+        swapTargetId = swapHit.id;
+        snapGuides = { x: null, y: null };
+        dragCurOffset = { dx: curW.x - dragStartWorld.x, dy: curW.y - dragStartWorld.y };
+      } else {
+        swapTargetId = null;
+        const snapped = computeMagneticSnap(dragCell, rawX, rawY);
+        snapGuides = { x: snapped.guideX, y: snapped.guideY };
+        dragCurOffset = { dx: snapped.xMm - dragCell.xMm, dy: snapped.yMm - dragCell.yMm };
+      }
+      draw();
+      return;
+    }
+
+    panX += dxScreen;
+    panY += dyScreen;
     draw();
   };
 
   const onPointerUp = (e) => {
     activePointers.delete(e.pointerId);
     if (activePointers.size < 2) lastPinchDist = 0;
+
+    if (dragCell && movedDist >= 6 && typeof onMutateCells === 'function') {
+      const released = dragCell;
+      const targetSwapId = swapTargetId;
+      const moveDx = dragCurOffset.dx;
+      const moveDy = dragCurOffset.dy;
+      dragCell = null;
+      swapTargetId = null;
+      snapGuides = { x: null, y: null };
+      dragging = false;
+
+      if (targetSwapId) {
+        const nextCells = layout.cells.map((c) => {
+          if (c.id === released.id) {
+            const tgt = layout.cells.find((o) => o.id === targetSwapId);
+            return tgt ? { ...c, xMm: tgt.xMm, yMm: tgt.yMm } : c;
+          }
+          if (c.id === targetSwapId) {
+            return { ...c, xMm: released.xMm, yMm: released.yMm };
+          }
+          return { ...c };
+        });
+        onMutateCells(nextCells, 'swap');
+      } else {
+        const nextCells = layout.cells.map((c) => (
+          c.id === released.id
+            ? { ...c, xMm: Math.round(c.xMm + moveDx), yMm: Math.round(c.yMm + moveDy) }
+            : { ...c }
+        ));
+        onMutateCells(nextCells, 'move');
+      }
+      return;
+    }
+
+    dragCell = null;
+    swapTargetId = null;
+    snapGuides = { x: null, y: null };
     if (dragging && movedDist < 6 && activePointers.size === 0) {
       const cell = hitTest(e.clientX, e.clientY);
       if (cell) {

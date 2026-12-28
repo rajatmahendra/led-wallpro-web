@@ -643,116 +643,393 @@ function pickControllerForPixels(totalPixels, brandKey = 'NOVASTAR', bitDepth = 
 }
 
 /**
- * Solves exact Single-Cabinet or Mixed-Cabinet Auto-Fit layout with serpentine
- * power & data run assignments, spares toggle (0/5/8/10%), and controller port sizing.
+ * Returns an effective cabinet spec applying optional inline W×H mm overrides and 90° rotation.
+ * Preserves weight & wattage for pure 90° rotations; scales proportionally by area for custom W×H.
  */
-export function solveCabinetMatrix({
-  targetWMm = 6000,
-  targetHMm = 3000,
-  primaryCabinet,
-  secondaryCabinet = null,
-  fitMode = 'SINGLE', // 'SINGLE' | 'MIXED'
-  rounding = 'EXACT', // 'EXACT' | 'UP' | 'DOWN'
-  pitchMm = null,
-  sparePct = 5, // 0, 5, 8, 10
-  controllerBrand = 'NOVASTAR',
-  bitDepth = 8,
+export function buildEffectiveCabinetSpec(baseCab, { customWMm = null, customHMm = null, rotated = false } = {}) {
+  const base = baseCab || STUDIO_CABINET_CATALOG[5];
+  const rawW = Number(customWMm) >= 100 ? Math.round(Number(customWMm)) : base.wMm;
+  const rawH = Number(customHMm) >= 100 ? Math.round(Number(customHMm)) : base.hMm;
+  const wMm = rotated ? rawH : rawW;
+  const hMm = rotated ? rawW : rawH;
+  const areaScale = (wMm * hMm) / Math.max(1, base.wMm * base.hMm);
+  const weightKg = Number((base.weightKg * areaScale).toFixed(2));
+  const maxWatts = Math.max(20, Math.round(base.maxWatts * areaScale));
+  const avgWatts = Math.max(10, Math.round(base.avgWatts * areaScale));
+  return {
+    ...base,
+    wMm,
+    hMm,
+    rotated: Boolean(rotated),
+    weightKg,
+    maxWatts,
+    avgWatts,
+    displaySize: `${wMm}×${hMm}`,
+    sku: (wMm !== base.wMm || hMm !== base.hMm)
+      ? `${base.sku.split('-')[0] || 'CAB'}-${wMm}×${hMm}`
+      : base.sku,
+  };
+}
+
+const EXACT_TOL_MM = 2; // Tolerates ft↔mm conversion rounding (e.g. 10.5 ft = 3200.4 mm ≈ 3200 mm)
+
+/**
+ * Combinatorial Exact-Match Mixed Auto Solver.
+ * Searches all available catalog + custom cabinets (including 90° rotated variants when allowed)
+ * for combinations that hit targetWMm × targetHMm within EXACT_TOL_MM.
+ * Prioritizes: (1) fewest cabinet types (1 before 2), (2) fewest total cabinets, (3) standard orientation.
+ */
+export function findExactMixedSolutions({
+  targetWMm = 3200,
+  targetHMm = 1920,
+  catalog = STUDIO_CABINET_CATALOG,
+  allowRotate = true,
+  maxOptions = 6,
+  preferredPrimary = null,
+  preferredSecondary = null,
 } = {}) {
-  const primary = primaryCabinet || STUDIO_CABINET_CATALOG[5];
-  const secondary = fitMode === 'MIXED' && secondaryCabinet && secondaryCabinet.id !== primary.id
-    ? secondaryCabinet
-    : null;
-  const activePitch = Math.max(0.5, Number(pitchMm) || primary.defaultPitch || 2.5);
-  const wTarget = Math.max(250, Number(targetWMm) || 6000);
-  const hTarget = Math.max(250, Number(targetHMm) || 3000);
+  const wT = Math.max(200, Math.round(Number(targetWMm) || 3200));
+  const hT = Math.max(200, Math.round(Number(targetHMm) || 1920));
 
-  // Build column & row strip sizes (exact physical mm coordinates)
-  let colWidths = [];
-  let rowHeights = [];
+  // Build unique oriented variants by W×H mm (preferring catalog items & unrotated variants first)
+  const sourceList = [...(catalog || STUDIO_CABINET_CATALOG)];
+  if (preferredPrimary) sourceList.unshift(preferredPrimary);
+  if (preferredSecondary) sourceList.unshift(preferredSecondary);
 
-  if (secondary) {
-    const canMixW = Math.abs(secondary.wMm - primary.wMm) > 1;
-    const canMixH = Math.abs(secondary.hMm - primary.hMm) > 1;
-
-    if (canMixW) {
-      const seg = chooseMixedAxisSegments(wTarget, primary.wMm, secondary.wMm, rounding);
-      for (let i = 0; i < seg.nP; i += 1) colWidths.push({ mm: primary.wMm, isSec: false });
-      for (let i = 0; i < seg.nS; i += 1) colWidths.push({ mm: secondary.wMm, isSec: true });
-    } else {
-      const n = computeAxisCount(wTarget, primary.wMm, rounding);
-      colWidths = Array.from({ length: n }, () => ({ mm: primary.wMm, isSec: false }));
+  const variantByKey = new Map();
+  const addVariant = (cab, rotated) => {
+    const wMm = Math.round(rotated ? cab.hMm : cab.wMm);
+    const hMm = Math.round(rotated ? cab.wMm : cab.hMm);
+    if (wMm < 150 || hMm < 150 || wMm > wT + EXACT_TOL_MM || hMm > hT + EXACT_TOL_MM) return;
+    const key = `${wMm}x${hMm}`;
+    if (!variantByKey.has(key)) {
+      variantByKey.set(key, {
+        key,
+        cab,
+        wMm,
+        hMm,
+        rotated,
+        isPreferred: (preferredPrimary && cab.id === preferredPrimary.id) || (preferredSecondary && cab.id === preferredSecondary.id),
+      });
     }
+  };
 
-    if (canMixH) {
-      const seg = chooseMixedAxisSegments(hTarget, primary.hMm, secondary.hMm, rounding);
-      for (let i = 0; i < seg.nP; i += 1) rowHeights.push({ mm: primary.hMm, isSec: false });
-      for (let i = 0; i < seg.nS; i += 1) rowHeights.push({ mm: secondary.hMm, isSec: true });
-    } else {
-      const n = computeAxisCount(hTarget, primary.hMm, rounding);
-      rowHeights = Array.from({ length: n }, () => ({ mm: primary.hMm, isSec: false }));
+  for (const cab of sourceList) addVariant(cab, false);
+  if (allowRotate) {
+    for (const cab of sourceList) {
+      if (Math.round(cab.wMm) !== Math.round(cab.hMm)) addVariant(cab, true);
     }
-  } else {
-    const nC = computeAxisCount(wTarget, primary.wMm, rounding);
-    const nR = computeAxisCount(hTarget, primary.hMm, rounding);
-    colWidths = Array.from({ length: nC }, () => ({ mm: primary.wMm, isSec: false }));
-    rowHeights = Array.from({ length: nR }, () => ({ mm: primary.hMm, isSec: false }));
   }
 
-  const totalWMm = colWidths.reduce((s, c) => s + c.mm, 0);
-  const totalHMm = rowHeights.reduce((s, r) => s + r.mm, 0);
+  const variants = Array.from(variantByKey.values());
+  const byHeight = new Map();
+  const byWidth = new Map();
+  for (const v of variants) {
+    if (!byHeight.has(v.hMm)) byHeight.set(v.hMm, []);
+    byHeight.get(v.hMm).push(v);
+    if (!byWidth.has(v.wMm)) byWidth.set(v.wMm, []);
+    byWidth.get(v.wMm).push(v);
+  }
 
-  // Build individual cell placement map + serpentine data port & power group assignments
-  const cells = [];
-  const countsMap = new Map();
-  let curY = 0;
-  let totalResW = 0;
-  let totalResH = 0;
-  let totalWeightKg = 0;
-  let totalMaxWatts = 0;
-  let totalAvgWatts = 0;
+  const solutionsMap = new Map();
+  const registerSolution = (sol) => {
+    const pKey = `${sol.primaryWMm}x${sol.primaryHMm}:${sol.primaryQty}`;
+    const sKey = sol.secondaryQty > 0 ? `${sol.secondaryWMm}x${sol.secondaryHMm}:${sol.secondaryQty}` : 'none';
+    const pairKey = sol.secondaryQty > 0
+      ? [pKey, sKey].sort().join('+') + `:${sol.orientation}`
+      : `${pKey}:SINGLE`;
+    const prev = solutionsMap.get(pairKey);
+    if (!prev || sol.rankScore < prev.rankScore) {
+      solutionsMap.set(pairKey, sol);
+    }
+  };
+
+  const makeLabel = (sol) => {
+    const pPart = `${sol.primaryQty}× ${sol.primaryWMm}×${sol.primaryHMm}`;
+    const sPart = sol.secondaryQty > 0 ? ` + ${sol.secondaryQty}× ${sol.secondaryWMm}×${sol.secondaryHMm}` : '';
+    return `${pPart}${sPart} = EXACT ${sol.totalWMm}×${sol.totalHMm} mm / ${f2Local(mmToFt(sol.totalWMm))}×${f2Local(mmToFt(sol.totalHMm))} ft`;
+  };
+
+  const f2Local = (n) => Number(n).toFixed(2);
+
+  // A. Exact Single-Cabinet Solutions
+  for (const v of variants) {
+    const cols = Math.round(wT / v.wMm);
+    const rows = Math.round(hT / v.hMm);
+    if (cols < 1 || rows < 1) continue;
+    const totW = cols * v.wMm;
+    const totH = rows * v.hMm;
+    const errW = Math.abs(totW - wT);
+    const errH = Math.abs(totH - hT);
+    if (errW <= EXACT_TOL_MM && errH <= EXACT_TOL_MM) {
+      const totalCabs = cols * rows;
+      const rankScore = (1 * 100000) + (totalCabs * 100) + (v.rotated ? 15 : 0) + (errW + errH) * 5;
+      const sol = {
+        id: `exact_s_${v.key}_${cols}x${rows}`,
+        orientation: 'SINGLE',
+        typeCount: 1,
+        primaryCabId: v.cab.id,
+        primaryWMm: v.wMm,
+        primaryHMm: v.hMm,
+        primaryRotated: v.rotated,
+        primaryCols: cols,
+        primaryRows: rows,
+        primaryQty: totalCabs,
+        secondaryCabId: null,
+        secondaryWMm: 0,
+        secondaryHMm: 0,
+        secondaryRotated: false,
+        secondaryCols: 0,
+        secondaryRows: 0,
+        secondaryQty: 0,
+        rows,
+        cols,
+        totalWMm: totW,
+        totalHMm: totH,
+        totalWFt: mmToFt(totW),
+        totalHFt: mmToFt(totH),
+        totalCabinets: totalCabs,
+        maxAbsErrMm: Math.max(errW, errH),
+        rankScore,
+      };
+      sol.label = makeLabel(sol);
+      registerSolution(sol);
+    }
+  }
+
+  // B. Horizontal 2-Type Exact Solutions (same row height H, mixed column widths hitting wT)
+  byHeight.forEach((group, rowH) => {
+    const rows = Math.round(hT / rowH);
+    if (rows < 1 || Math.abs(rows * rowH - hT) > EXACT_TOL_MM) return;
+    const totH = rows * rowH;
+    const errH = Math.abs(totH - hT);
+    for (let i = 0; i < group.length; i += 1) {
+      for (let j = i + 1; j < group.length; j += 1) {
+        const a = group[i];
+        const b = group[j];
+        if (a.wMm === b.wMm) continue;
+        // Put the smaller/square or unrotated cabinet first, or larger qty first later
+        const maxA = Math.floor((wT + EXACT_TOL_MM) / a.wMm);
+        for (let cA = 1; cA <= maxA; cA += 1) {
+          const rem = wT - cA * a.wMm;
+          if (rem < b.wMm - EXACT_TOL_MM) continue;
+          const cB = Math.round(rem / b.wMm);
+          if (cB < 1) continue;
+          const totW = cA * a.wMm + cB * b.wMm;
+          const errW = Math.abs(totW - wT);
+          if (errW > EXACT_TOL_MM) continue;
+
+          // Prefer unrotated & higher-count cabinet as Primary (placed on left)
+          const pFirst = (cA > cB) || (cA === cB && (!a.rotated && b.rotated));
+          const pV = pFirst ? a : b;
+          const sV = pFirst ? b : a;
+          const pCols = pFirst ? cA : cB;
+          const sCols = pFirst ? cB : cA;
+          const pQty = pCols * rows;
+          const sQty = sCols * rows;
+          const totalCabs = pQty + sQty;
+          const rotPenalty = (pV.rotated ? 12 : 0) + (sV.rotated ? 12 : 0);
+          const prefBonus = (pV.isPreferred ? -6 : 0) + (sV.isPreferred ? -6 : 0);
+          const rankScore = (2 * 100000) + (totalCabs * 100) + rotPenalty + prefBonus + (errW + errH) * 5;
+          const sol = {
+            id: `exact_h_${pV.key}x${pCols}_${sV.key}x${sCols}_r${rows}`,
+            orientation: 'HORIZONTAL',
+            typeCount: 2,
+            primaryCabId: pV.cab.id,
+            primaryWMm: pV.wMm,
+            primaryHMm: pV.hMm,
+            primaryRotated: pV.rotated,
+            primaryCols: pCols,
+            primaryRows: rows,
+            primaryQty: pQty,
+            secondaryCabId: sV.cab.id,
+            secondaryWMm: sV.wMm,
+            secondaryHMm: sV.hMm,
+            secondaryRotated: sV.rotated,
+            secondaryCols: sCols,
+            secondaryRows: rows,
+            secondaryQty: sQty,
+            rows,
+            cols: pCols + sCols,
+            totalWMm: totW,
+            totalHMm: totH,
+            totalWFt: mmToFt(totW),
+            totalHFt: mmToFt(totH),
+            totalCabinets: totalCabs,
+            maxAbsErrMm: Math.max(errW, errH),
+            rankScore,
+          };
+          sol.label = makeLabel(sol);
+          registerSolution(sol);
+        }
+      }
+    }
+  });
+
+  // C. Vertical 2-Type Exact Solutions (same column width W, mixed row heights hitting hT)
+  byWidth.forEach((group, colW) => {
+    const cols = Math.round(wT / colW);
+    if (cols < 1 || Math.abs(cols * colW - wT) > EXACT_TOL_MM) return;
+    const totW = cols * colW;
+    const errW = Math.abs(totW - wT);
+    for (let i = 0; i < group.length; i += 1) {
+      for (let j = i + 1; j < group.length; j += 1) {
+        const a = group[i];
+        const b = group[j];
+        if (a.hMm === b.hMm) continue;
+        const maxA = Math.floor((hT + EXACT_TOL_MM) / a.hMm);
+        for (let rA = 1; rA <= maxA; rA += 1) {
+          const rem = hT - rA * a.hMm;
+          if (rem < b.hMm - EXACT_TOL_MM) continue;
+          const rB = Math.round(rem / b.hMm);
+          if (rB < 1) continue;
+          const totH = rA * a.hMm + rB * b.hMm;
+          const errH = Math.abs(totH - hT);
+          if (errH > EXACT_TOL_MM) continue;
+
+          const pFirst = (rA > rB) || (rA === rB && (!a.rotated && b.rotated));
+          const pV = pFirst ? a : b;
+          const sV = pFirst ? b : a;
+          const pRows = pFirst ? rA : rB;
+          const sRows = pFirst ? rB : rA;
+          const pQty = pRows * cols;
+          const sQty = sRows * cols;
+          const totalCabs = pQty + sQty;
+          const rotPenalty = (pV.rotated ? 14 : 0) + (sV.rotated ? 14 : 0);
+          const prefBonus = (pV.isPreferred ? -6 : 0) + (sV.isPreferred ? -6 : 0);
+          const rankScore = (2 * 100000) + (totalCabs * 100) + rotPenalty + prefBonus + 8 + (errW + errH) * 5;
+          const sol = {
+            id: `exact_v_${pV.key}x${pRows}_${sV.key}x${sRows}_c${cols}`,
+            orientation: 'VERTICAL',
+            typeCount: 2,
+            primaryCabId: pV.cab.id,
+            primaryWMm: pV.wMm,
+            primaryHMm: pV.hMm,
+            primaryRotated: pV.rotated,
+            primaryCols: cols,
+            primaryRows: pRows,
+            primaryQty: pQty,
+            secondaryCabId: sV.cab.id,
+            secondaryWMm: sV.wMm,
+            secondaryHMm: sV.hMm,
+            secondaryRotated: sV.rotated,
+            secondaryCols: cols,
+            secondaryRows: sRows,
+            secondaryQty: sQty,
+            rows: pRows + sRows,
+            cols,
+            totalWMm: totW,
+            totalHMm: totH,
+            totalWFt: mmToFt(totW),
+            totalHFt: mmToFt(totH),
+            totalCabinets: totalCabs,
+            maxAbsErrMm: Math.max(errW, errH),
+            rankScore,
+          };
+          sol.label = makeLabel(sol);
+          registerSolution(sol);
+        }
+      }
+    }
+  });
+
+  return Array.from(solutionsMap.values())
+    .sort((a, b) => a.rankScore - b.rankScore)
+    .slice(0, maxOptions)
+    .map((sol, idx) => ({
+      ...sol,
+      optionNum: idx + 1,
+      displayLabel: `Option ${idx + 1}: ${sol.label}`,
+    }));
+}
+
+/**
+ * Recomputes all electrical, resolution, port routing, AC branch, spares,
+ * exact-match gap badge, and grouped W×H BOM breakdown from ANY cabinet cell array.
+ * Used by both solveCabinetMatrix() and interactive drag/swap/rotate/delete edits.
+ */
+export function recomputeMatrixFromCells(rawCells, {
+  targetWMm = 3200,
+  targetHMm = 1920,
+  primaryCabinet = null,
+  secondaryCabinet = null,
+  fitMode = 'MIXED',
+  rounding = 'EXACT',
+  solverPriority = 'EXACT_ONLY',
+  qtyMode = 'AUTO',
+  mixedAxis = 'AUTO',
+  pitchMm = 2.5,
+  sparePct = 5,
+  controllerBrand = 'NOVASTAR',
+  bitDepth = 8,
+  isManualLayout = false,
+  exactOptions = [],
+} = {}) {
+  const activePitch = Math.max(0.5, Number(pitchMm) || primaryCabinet?.defaultPitch || 2.5);
+  const wTarget = Math.max(200, Math.round(Number(targetWMm) || 3200));
+  const hTarget = Math.max(200, Math.round(Number(targetHMm) || 1920));
+
+  const validCells = Array.isArray(rawCells) ? rawCells.filter((c) => c && c.wMm > 0 && c.hMm > 0) : [];
+  const minX = validCells.length ? Math.min(...validCells.map((c) => c.xMm)) : 0;
+  const minY = validCells.length ? Math.min(...validCells.map((c) => c.yMm)) : 0;
+  const normalized = validCells.map((c) => ({
+    ...c,
+    xMm: Math.round(c.xMm - minX),
+    yMm: Math.round(c.yMm - minY),
+    wMm: Math.round(c.wMm),
+    hMm: Math.round(c.hMm),
+  }));
+
+  const totalWMm = normalized.length ? Math.max(...normalized.map((c) => c.xMm + c.wMm)) : 0;
+  const totalHMm = normalized.length ? Math.max(...normalized.map((c) => c.yMm + c.hMm)) : 0;
+
+  // Group into approximate horizontal rows for serpentine data/power run order
+  const rowBands = [];
+  const sortedByY = [...normalized].sort((a, b) => a.yMm - b.yMm || a.xMm - b.xMm);
+  for (const cell of sortedByY) {
+    const midY = cell.yMm + cell.hMm * 0.5;
+    let band = rowBands.find((b) => Math.abs(b.midY - midY) < Math.min(b.minH, cell.hMm) * 0.55);
+    if (!band) {
+      band = { midY, minH: cell.hMm, items: [] };
+      rowBands.push(band);
+    }
+    band.items.push(cell);
+    band.minH = Math.min(band.minH, cell.hMm);
+  }
+  rowBands.sort((a, b) => a.midY - b.midY);
 
   const pxPerPort = bitDepth >= 10 ? 320000 : 650000;
+  const maxWattsPerBreaker = 3000;
   let runningPortPx = 0;
   let portIdx = 0;
   let runningPowerW = 0;
   let powerGroupIdx = 0;
-  const maxWattsPerBreaker = 3000; // ~13–15A safe AC branch at 230V
+  let orderCounter = 0;
 
-  // Serpentine order across columns for neat cabling
-  for (let r = 0; r < rowHeights.length; r += 1) {
-    const rowMeta = rowHeights[r];
-    let curX = 0;
-    const colIndices = r % 2 === 0
-      ? colWidths.map((_, i) => i)
-      : colWidths.map((_, i) => colWidths.length - 1 - i);
+  let totalWeightKg = 0;
+  let totalMaxWatts = 0;
+  let totalAvgWatts = 0;
+  const countsMap = new Map();
+  const finalizedCells = [];
+  let maxCols = 0;
 
-    // Precompute x offsets strictly left-to-right
-    const xStarts = [];
-    for (let c = 0; c < colWidths.length; c += 1) {
-      xStarts.push(curX);
-      curX += colWidths[c].mm;
-    }
+  rowBands.forEach((band, rIdx) => {
+    band.items.sort((a, b) => a.xMm - b.xMm);
+    maxCols = Math.max(maxCols, band.items.length);
+    const ordered = rIdx % 2 === 0 ? band.items : [...band.items].reverse();
 
-    const rowResH = Math.max(16, Math.round(rowMeta.mm / activePitch));
-    totalResH += rowResH;
-
-    for (let step = 0; step < colIndices.length; step += 1) {
-      const c = colIndices[step];
-      const colMeta = colWidths[c];
-      // Use secondary cabinet spec whenever column or row matches secondary size
-      const useSec = Boolean(secondary) && (colMeta.isSec || rowMeta.isSec);
-      const cab = useSec ? secondary : primary;
-      const cellW = colMeta.mm;
-      const cellH = rowMeta.mm;
-      const areaScale = (cellW * cellH) / Math.max(1, cab.wMm * cab.hMm);
-      const cellWeight = Number((cab.weightKg * areaScale).toFixed(2));
-      const cellMaxW = Math.round(cab.maxWatts * areaScale);
-      const cellAvgW = Math.round(cab.avgWatts * areaScale);
-      const cellResW = Math.max(16, Math.round(cellW / activePitch));
-      const cellResH = Math.max(16, Math.round(cellH / activePitch));
+    ordered.forEach((cell) => {
+      const colPos = band.items.indexOf(cell);
+      const cellResW = Math.max(16, Math.round(cell.wMm / activePitch));
+      const cellResH = Math.max(16, Math.round(cell.hMm / activePitch));
       const cellPx = cellResW * cellResH;
 
-      if (r === 0) totalResW += cellResW;
+      const baseW = Number(cell.baseWeightKg ?? cell.weightKg) || 18;
+      const baseMaxW = Number(cell.baseMaxWatts ?? cell.maxWatts) || 400;
+      const baseAvgW = Number(cell.baseAvgWatts ?? cell.avgWatts) || 160;
+      const cellWeight = Number(baseW.toFixed(2));
+      const cellMaxW = Math.round(baseMaxW);
+      const cellAvgW = Math.round(baseAvgW);
 
       if (runningPortPx + cellPx > pxPerPort && runningPortPx > 0) {
         portIdx += 1;
@@ -770,12 +1047,21 @@ export function solveCabinetMatrix({
       totalMaxWatts += cellMaxW;
       totalAvgWatts += cellAvgW;
 
-      const sizeKey = `${roundTrim(cellW)}x${roundTrim(cellH)}_${cab.id}`;
+      // Group BOM breakdown strictly by exact W×H mm size (+ sku/id tie-breaker if distinct)
+      const sizeKey = `${cell.wMm}x${cell.hMm}`;
       const existing = countsMap.get(sizeKey) || {
         key: sizeKey,
-        cabinet: cab,
-        wMm: cellW,
-        hMm: cellH,
+        cabinet: {
+          id: cell.cabinetId,
+          sku: cell.sku,
+          name: cell.cabinetName,
+          category: cell.category || 'FIXED',
+          isCustom: Boolean(cell.isCustom),
+          wMm: cell.wMm,
+          hMm: cell.hMm,
+        },
+        wMm: cell.wMm,
+        hMm: cell.hMm,
         qty: 0,
         resW: cellResW,
         resH: cellResH,
@@ -789,22 +1075,13 @@ export function solveCabinetMatrix({
       existing.totalAvgW += cellAvgW;
       countsMap.set(sizeKey, existing);
 
-      cells.push({
-        id: `C${c + 1}R${r + 1}`,
-        label: `C${c + 1}R${r + 1}`,
-        col: c,
-        row: r,
-        xMm: xStarts[c],
-        yMm: curY,
-        wMm: cellW,
-        hMm: cellH,
-        cabinetId: cab.id,
-        cabinetName: cab.name,
-        sku: cab.sku,
-        category: cab.category,
-        serviceAccess: cab.serviceAccess,
-        ipRating: cab.ipRating,
-        maxCurveLockDeg: cab.maxCurveLockDeg,
+      const id = cell.id || `C${colPos + 1}R${rIdx + 1}`;
+      finalizedCells.push({
+        ...cell,
+        id,
+        label: id,
+        col: colPos,
+        row: rIdx,
         resW: cellResW,
         resH: cellResH,
         weightKg: cellWeight,
@@ -812,39 +1089,50 @@ export function solveCabinetMatrix({
         avgWatts: cellAvgW,
         portIdx,
         powerGroupIdx,
-        isSecondary: useSec,
-        orderSeq: r * colWidths.length + step,
-        unitRateInr: cab.unitRateInr || 0,
+        orderSeq: orderCounter++,
       });
-    }
-    curY += rowMeta.mm;
-  }
+    });
+  });
 
-  // Sort cells top-left to bottom-right for clean rendering while preserving orderSeq for data cables
-  cells.sort((a, b) => a.row - b.row || a.col - b.col);
+  finalizedCells.sort((a, b) => a.yMm - b.yMm || a.xMm - b.xMm);
 
-  const breakdown = Array.from(countsMap.values()).map((b) => ({
-    ...b,
-    totalWeightKg: Number(b.totalWeightKg.toFixed(1)),
-  }));
-  const totalCabinets = cells.length;
+  const totalResW = Math.max(0, Math.round(totalWMm / activePitch));
+  const totalResH = Math.max(0, Math.round(totalHMm / activePitch));
   const totalPixels = totalResW * totalResH;
+  const totalCabinets = finalizedCells.length;
   const safeSparePct = Math.max(0, Math.min(20, Number(sparePct) || 0));
-  const estModulesPerCab = Math.max(1, Math.round((primary.wMm / 320) * (primary.hMm / 160)));
+  const refCab = primaryCabinet || finalizedCells[0] || { wMm: 960, hMm: 960 };
+  const estModulesPerCab = Math.max(1, Math.round((refCab.wMm / 320) * (refCab.hMm / 160)));
   const totalEstModules = totalCabinets * estModulesPerCab;
-  const spareCabinets = safeSparePct > 0 ? Math.max(1, Math.ceil((totalCabinets * safeSparePct) / 100)) : 0;
-  const spareModules = safeSparePct > 0 ? Math.max(2, Math.ceil((totalEstModules * safeSparePct) / 100)) : 0;
+  const spareCabinets = safeSparePct > 0 && totalCabinets > 0 ? Math.max(1, Math.ceil((totalCabinets * safeSparePct) / 100)) : 0;
+  const spareModules = safeSparePct > 0 && totalCabinets > 0 ? Math.max(2, Math.ceil((totalEstModules * safeSparePct) / 100)) : 0;
   const ctrlRec = pickControllerForPixels(totalPixels, controllerBrand, bitDepth);
-  const totalCustomRateInr = cells.reduce((sum, c) => sum + (Number(c.unitRateInr) || 0), 0);
+  const totalCustomRateInr = finalizedCells.reduce((sum, c) => sum + (Number(c.unitRateInr) || 0), 0);
+
+  const breakdown = Array.from(countsMap.values())
+    .sort((a, b) => b.qty - a.qty || b.wMm - a.wMm)
+    .map((b) => ({
+      ...b,
+      totalWeightKg: Number(b.totalWeightKg.toFixed(1)),
+    }));
+
+  const deltaWMm = totalWMm - wTarget;
+  const deltaHMm = totalHMm - hTarget;
+  const isExactMatch = totalCabinets > 0 && Math.abs(deltaWMm) <= EXACT_TOL_MM && Math.abs(deltaHMm) <= EXACT_TOL_MM;
 
   return {
-    fitMode: secondary ? 'MIXED' : 'SINGLE',
+    fitMode: breakdown.length > 1 ? 'MIXED' : fitMode,
     rounding,
+    solverPriority,
+    qtyMode,
+    mixedAxis,
+    isManualLayout,
+    isExactMatch,
     pitchMm: activePitch,
-    primaryCabinet: primary,
-    secondaryCabinet: secondary,
-    cols: colWidths.length,
-    rows: rowHeights.length,
+    primaryCabinet,
+    secondaryCabinet,
+    cols: maxCols,
+    rows: rowBands.length,
     targetWMm: wTarget,
     targetHMm: hTarget,
     totalWMm,
@@ -853,11 +1141,11 @@ export function solveCabinetMatrix({
     totalHFt: mmToFt(totalHMm),
     totalWM: mmToM(totalWMm),
     totalHM: mmToM(totalHMm),
-    deltaWMm: totalWMm - wTarget,
-    deltaHMm: totalHMm - hTarget,
+    deltaWMm,
+    deltaHMm,
     areaSqM: Number(((totalWMm / 1000) * (totalHMm / 1000)).toFixed(2)),
     areaSqFt: Number((mmToFt(totalWMm) * mmToFt(totalHMm)).toFixed(1)),
-    aspectRatio: formatAspectRatio(totalWMm, totalHMm),
+    aspectRatio: totalWMm > 0 && totalHMm > 0 ? formatAspectRatio(totalWMm, totalHMm) : '—',
     totalResW,
     totalResH,
     totalPixels,
@@ -869,13 +1157,316 @@ export function solveCabinetMatrix({
     sparePct: safeSparePct,
     spareCabinets,
     spareModules,
-    dataPortsUsed: portIdx + 1,
-    powerGroupsUsed: powerGroupIdx + 1,
+    dataPortsUsed: totalCabinets > 0 ? portIdx + 1 : 0,
+    powerGroupsUsed: totalCabinets > 0 ? powerGroupIdx + 1 : 0,
     controllerRec: ctrlRec,
     totalCustomRateInr,
     breakdown,
-    cells,
+    cells: finalizedCells,
+    exactOptions,
   };
+}
+
+function makeMatrixCell(cab, { xMm, yMm, col, row, isSecondary, idSuffix = '' }) {
+  const id = idSuffix || `C${col + 1}R${row + 1}`;
+  return {
+    id,
+    label: id,
+    col,
+    row,
+    xMm: Math.round(xMm),
+    yMm: Math.round(yMm),
+    wMm: Math.round(cab.wMm),
+    hMm: Math.round(cab.hMm),
+    cabinetId: cab.id,
+    cabinetName: cab.name,
+    sku: cab.sku,
+    category: cab.category,
+    isCustom: Boolean(cab.isCustom),
+    serviceAccess: cab.serviceAccess,
+    ipRating: cab.ipRating,
+    maxCurveLockDeg: cab.maxCurveLockDeg,
+    weightKg: cab.weightKg,
+    baseWeightKg: cab.weightKg,
+    maxWatts: cab.maxWatts,
+    baseMaxWatts: cab.maxWatts,
+    avgWatts: cab.avgWatts,
+    baseAvgWatts: cab.avgWatts,
+    isSecondary: Boolean(isSecondary),
+    unitRateInr: cab.unitRateInr || 0,
+  };
+}
+
+/**
+ * Solves Cabinet Matrix supporting:
+ *  - Exact-Match Mixed Auto Solver (combinatorial subset-sum across catalog + 90° rotated variants)
+ *  - Nearest Fit Auto Solver (Single or Mixed)
+ *  - Manual Primary/Secondary Quantity Overrides (Columns or Total Count), strictly ordered Primary (left) → Secondary (right)
+ *  - Inline W×H overrides & 90° rotations
+ *  - Interactive Drag-and-Drop manualCells override with full live recalculation
+ */
+export function solveCabinetMatrix({
+  targetWMm = 3200,
+  targetHMm = 1920,
+  primaryCabinet,
+  secondaryCabinet = null,
+  fitMode = 'MIXED', // 'SINGLE' | 'MIXED'
+  rounding = 'EXACT', // 'EXACT' | 'UP' | 'DOWN'
+  solverPriority = 'EXACT_ONLY', // 'EXACT_ONLY' | 'NEAREST'
+  qtyMode = 'AUTO', // 'AUTO' | 'COLUMNS' | 'TOTAL'
+  primaryQty = null,
+  secondaryQty = null,
+  mixedAxis = 'AUTO', // 'AUTO' | 'HORIZONTAL' | 'VERTICAL'
+  catalog = STUDIO_CABINET_CATALOG,
+  pitchMm = null,
+  sparePct = 5,
+  controllerBrand = 'NOVASTAR',
+  bitDepth = 8,
+  manualCells = null,
+} = {}) {
+  const primary = primaryCabinet || STUDIO_CABINET_CATALOG[5];
+  const secondary = secondaryCabinet || null;
+  const activePitch = Math.max(0.5, Number(pitchMm) || primary.defaultPitch || 2.5);
+  const wTarget = Math.max(200, Math.round(Number(targetWMm) || 3200));
+  const hTarget = Math.max(200, Math.round(Number(targetHMm) || 1920));
+
+  // Always compute exact-match options for the target so users can click chips anytime
+  const exactOptions = findExactMixedSolutions({
+    targetWMm: wTarget,
+    targetHMm: hTarget,
+    catalog,
+    allowRotate: true,
+    maxOptions: 6,
+    preferredPrimary: primary,
+    preferredSecondary: secondary,
+  });
+
+  const baseMeta = {
+    targetWMm: wTarget,
+    targetHMm: hTarget,
+    primaryCabinet: primary,
+    secondaryCabinet: fitMode === 'MIXED' ? secondary : null,
+    fitMode,
+    rounding,
+    solverPriority,
+    qtyMode,
+    mixedAxis,
+    pitchMm: activePitch,
+    sparePct,
+    controllerBrand,
+    bitDepth,
+    exactOptions,
+  };
+
+  // 1. If user dragged / swapped / rotated / deleted cells manually, preserve exact manual layout
+  if (Array.isArray(manualCells) && manualCells.length > 0) {
+    return recomputeMatrixFromCells(manualCells, { ...baseMeta, isManualLayout: true });
+  }
+
+  const pQtyNum = primaryQty !== null && primaryQty !== '' && Number(primaryQty) >= 0 ? Math.floor(Number(primaryQty)) : null;
+  const sQtyNum = secondaryQty !== null && secondaryQty !== '' && Number(secondaryQty) >= 0 ? Math.floor(Number(secondaryQty)) : null;
+  const hasQtyOverride = qtyMode !== 'AUTO' && (pQtyNum !== null || sQtyNum !== null);
+
+  // 2. Explicit Manual Quantity Override — Primary strictly LEFT, Secondary strictly RIGHT
+  if (hasQtyOverride) {
+    const cells = [];
+    const baseRows = Math.max(1, computeAxisCount(hTarget, primary.hMm, rounding));
+    const pVal = pQtyNum ?? 0;
+    const sVal = secondary && (fitMode === 'MIXED' || (sQtyNum ?? 0) > 0) ? (sQtyNum ?? 0) : 0;
+
+    let xOffset = 0;
+    let colCursor = 0;
+    if (qtyMode === 'COLUMNS') {
+      // Primary columns (left to right)
+      for (let c = 0; c < pVal; c += 1) {
+        const rowsForCol = Math.max(1, baseRows);
+        for (let r = 0; r < rowsForCol; r += 1) {
+          cells.push(makeMatrixCell(primary, { xMm: xOffset, yMm: r * primary.hMm, col: colCursor, row: r, isSecondary: false }));
+        }
+        xOffset += primary.wMm;
+        colCursor += 1;
+      }
+      // Secondary columns (right edge)
+      if (secondary && sVal > 0) {
+        const totalPrimaryH = baseRows * primary.hMm;
+        const secRows = Math.max(1, Math.round(totalPrimaryH / secondary.hMm));
+        for (let c = 0; c < sVal; c += 1) {
+          for (let r = 0; r < secRows; r += 1) {
+            cells.push(makeMatrixCell(secondary, { xMm: xOffset, yMm: r * secondary.hMm, col: colCursor, row: r, isSecondary: true }));
+          }
+          xOffset += secondary.wMm;
+          colCursor += 1;
+        }
+      }
+    } else {
+      // TOTAL count mode: place exact Primary pcs left-to-right, then Secondary pcs right edge
+      const pCols = pVal > 0 ? Math.ceil(pVal / baseRows) : 0;
+      let pPlaced = 0;
+      for (let c = 0; c < pCols; c += 1) {
+        for (let r = 0; r < baseRows && pPlaced < pVal; r += 1) {
+          cells.push(makeMatrixCell(primary, { xMm: xOffset, yMm: r * primary.hMm, col: colCursor, row: r, isSecondary: false }));
+          pPlaced += 1;
+        }
+        xOffset += primary.wMm;
+        colCursor += 1;
+      }
+      if (secondary && sVal > 0) {
+        const totalPrimaryH = pVal > 0 ? Math.min(pVal, baseRows) * primary.hMm : baseRows * primary.hMm;
+        const secRows = Math.max(1, Math.round(totalPrimaryH / secondary.hMm));
+        const sCols = Math.ceil(sVal / secRows);
+        let sPlaced = 0;
+        for (let c = 0; c < sCols; c += 1) {
+          for (let r = 0; r < secRows && sPlaced < sVal; r += 1) {
+            cells.push(makeMatrixCell(secondary, { xMm: xOffset, yMm: r * secondary.hMm, col: colCursor, row: r, isSecondary: true }));
+            sPlaced += 1;
+          }
+          xOffset += secondary.wMm;
+          colCursor += 1;
+        }
+      }
+    }
+
+    return recomputeMatrixFromCells(cells, { ...baseMeta, isManualLayout: false });
+  }
+
+  // 3. Exact-Match Mixed Auto Solver (checks selected pair first, then catalog top exact match)
+  const useSecInAuto = fitMode === 'MIXED' && secondary && (secondary.wMm !== primary.wMm || secondary.hMm !== primary.hMm);
+
+  if (solverPriority === 'EXACT_ONLY') {
+    // Check if the currently chosen Primary/Secondary pair already hits EXACT target
+    const pairHit = exactOptions.find((opt) => {
+      if (opt.orientation === 'SINGLE') {
+        return opt.primaryWMm === primary.wMm && opt.primaryHMm === primary.hMm && (!useSecInAuto || opt.typeCount === 1);
+      }
+      if (!useSecInAuto) return false;
+      const sameOrder = opt.primaryWMm === primary.wMm && opt.primaryHMm === primary.hMm
+        && opt.secondaryWMm === secondary.wMm && opt.secondaryHMm === secondary.hMm;
+      const swappedOrder = opt.primaryWMm === secondary.wMm && opt.primaryHMm === secondary.hMm
+        && opt.secondaryWMm === primary.wMm && opt.secondaryHMm === primary.hMm;
+      return sameOrder || swappedOrder;
+    });
+
+    const chosenOpt = pairHit || (mixedAxis !== 'AUTO' ? exactOptions.find((o) => o.orientation === mixedAxis) : null) || exactOptions[0];
+    if (chosenOpt) {
+      const cells = [];
+      const pBase = findCabinetById(chosenOpt.primaryCabId, catalog);
+      const pEff = buildEffectiveCabinetSpec(pBase, {
+        customWMm: chosenOpt.primaryRotated ? chosenOpt.primaryHMm : chosenOpt.primaryWMm,
+        customHMm: chosenOpt.primaryRotated ? chosenOpt.primaryWMm : chosenOpt.primaryHMm,
+        rotated: chosenOpt.primaryRotated,
+      });
+
+      if (chosenOpt.orientation === 'SINGLE') {
+        for (let r = 0; r < chosenOpt.rows; r += 1) {
+          for (let c = 0; c < chosenOpt.cols; c += 1) {
+            cells.push(makeMatrixCell(pEff, { xMm: c * pEff.wMm, yMm: r * pEff.hMm, col: c, row: r, isSecondary: false }));
+          }
+        }
+      } else {
+        const sBase = findCabinetById(chosenOpt.secondaryCabId, catalog);
+        const sEff = buildEffectiveCabinetSpec(sBase, {
+          customWMm: chosenOpt.secondaryRotated ? chosenOpt.secondaryHMm : chosenOpt.secondaryWMm,
+          customHMm: chosenOpt.secondaryRotated ? chosenOpt.secondaryWMm : chosenOpt.secondaryHMm,
+          rotated: chosenOpt.secondaryRotated,
+        });
+        if (chosenOpt.orientation === 'HORIZONTAL') {
+          let xOff = 0;
+          let colCursor = 0;
+          for (let c = 0; c < chosenOpt.primaryCols; c += 1) {
+            for (let r = 0; r < chosenOpt.rows; r += 1) {
+              cells.push(makeMatrixCell(pEff, { xMm: xOff, yMm: r * pEff.hMm, col: colCursor, row: r, isSecondary: false }));
+            }
+            xOff += pEff.wMm;
+            colCursor += 1;
+          }
+          for (let c = 0; c < chosenOpt.secondaryCols; c += 1) {
+            for (let r = 0; r < chosenOpt.rows; r += 1) {
+              cells.push(makeMatrixCell(sEff, { xMm: xOff, yMm: r * sEff.hMm, col: colCursor, row: r, isSecondary: true }));
+            }
+            xOff += sEff.wMm;
+            colCursor += 1;
+          }
+        } else {
+          // VERTICAL stack: Primary rows on top, Secondary rows on bottom
+          let yOff = 0;
+          let rowCursor = 0;
+          for (let r = 0; r < chosenOpt.primaryRows; r += 1) {
+            for (let c = 0; c < chosenOpt.cols; c += 1) {
+              cells.push(makeMatrixCell(pEff, { xMm: c * pEff.wMm, yMm: yOff, col: c, row: rowCursor, isSecondary: false }));
+            }
+            yOff += pEff.hMm;
+            rowCursor += 1;
+          }
+          for (let r = 0; r < chosenOpt.secondaryRows; r += 1) {
+            for (let c = 0; c < chosenOpt.cols; c += 1) {
+              cells.push(makeMatrixCell(sEff, { xMm: c * sEff.wMm, yMm: yOff, col: c, row: rowCursor, isSecondary: true }));
+            }
+            yOff += sEff.hMm;
+            rowCursor += 1;
+          }
+        }
+      }
+      return recomputeMatrixFromCells(cells, {
+        ...baseMeta,
+        primaryCabinet: pEff,
+        secondaryCabinet: chosenOpt.secondaryCabId ? findCabinetById(chosenOpt.secondaryCabId, catalog) : baseMeta.secondaryCabinet,
+        fitMode: chosenOpt.orientation === 'SINGLE' ? 'SINGLE' : 'MIXED',
+        mixedAxis: chosenOpt.orientation,
+        isManualLayout: false,
+      });
+    }
+  }
+
+  // 4. Nearest Fit Auto Solver (fallback when NEAREST mode or no exact combinatorial match exists)
+  let colWidths = [];
+  let rowHeights = [];
+  if (useSecInAuto) {
+    const canMixW = Math.abs(secondary.wMm - primary.wMm) > 1 && Math.abs(secondary.hMm - primary.hMm) <= 1;
+    const canMixH = Math.abs(secondary.hMm - primary.hMm) > 1 && Math.abs(secondary.wMm - primary.wMm) <= 1;
+    if (canMixW || (mixedAxis === 'HORIZONTAL' && Math.abs(secondary.wMm - primary.wMm) > 1)) {
+      const seg = chooseMixedAxisSegments(wTarget, primary.wMm, secondary.wMm, rounding);
+      for (let i = 0; i < seg.nP; i += 1) colWidths.push({ mm: primary.wMm, cab: primary, isSec: false });
+      for (let i = 0; i < seg.nS; i += 1) colWidths.push({ mm: secondary.wMm, cab: secondary, isSec: true });
+      const nR = computeAxisCount(hTarget, primary.hMm, rounding);
+      rowHeights = Array.from({ length: nR }, () => ({ mm: primary.hMm, cab: primary, isSec: false }));
+    } else if (canMixH || (mixedAxis === 'VERTICAL' && Math.abs(secondary.hMm - primary.hMm) > 1)) {
+      const nC = computeAxisCount(wTarget, primary.wMm, rounding);
+      colWidths = Array.from({ length: nC }, () => ({ mm: primary.wMm, cab: primary, isSec: false }));
+      const seg = chooseMixedAxisSegments(hTarget, primary.hMm, secondary.hMm, rounding);
+      for (let i = 0; i < seg.nP; i += 1) rowHeights.push({ mm: primary.hMm, cab: primary, isSec: false });
+      for (let i = 0; i < seg.nS; i += 1) rowHeights.push({ mm: secondary.hMm, cab: secondary, isSec: true });
+    } else {
+      const segW = chooseMixedAxisSegments(wTarget, primary.wMm, secondary.wMm, rounding);
+      for (let i = 0; i < segW.nP; i += 1) colWidths.push({ mm: primary.wMm, cab: primary, isSec: false });
+      for (let i = 0; i < segW.nS; i += 1) colWidths.push({ mm: secondary.wMm, cab: secondary, isSec: true });
+      const segH = chooseMixedAxisSegments(hTarget, primary.hMm, secondary.hMm, rounding);
+      for (let i = 0; i < segH.nP; i += 1) rowHeights.push({ mm: primary.hMm, cab: primary, isSec: false });
+      for (let i = 0; i < segH.nS; i += 1) rowHeights.push({ mm: secondary.hMm, cab: secondary, isSec: true });
+    }
+  } else {
+    const nC = computeAxisCount(wTarget, primary.wMm, rounding);
+    const nR = computeAxisCount(hTarget, primary.hMm, rounding);
+    colWidths = Array.from({ length: nC }, () => ({ mm: primary.wMm, cab: primary, isSec: false }));
+    rowHeights = Array.from({ length: nR }, () => ({ mm: primary.hMm, cab: primary, isSec: false }));
+  }
+
+  const cells = [];
+  let yOff = 0;
+  for (let r = 0; r < rowHeights.length; r += 1) {
+    const rowMeta = rowHeights[r];
+    let xOff = 0;
+    for (let c = 0; c < colWidths.length; c += 1) {
+      const colMeta = colWidths[c];
+      const useSec = colMeta.isSec || rowMeta.isSec;
+      const cab = useSec && secondary ? secondary : primary;
+      const eff = buildEffectiveCabinetSpec(cab, { customWMm: colMeta.mm, customHMm: rowMeta.mm, rotated: false });
+      cells.push(makeMatrixCell(eff, { xMm: xOff, yMm: yOff, col: c, row: r, isSecondary: useSec }));
+      xOff += colMeta.mm;
+    }
+    yOff += rowMeta.mm;
+  }
+
+  return recomputeMatrixFromCells(cells, { ...baseMeta, isManualLayout: false });
 }
 
 /**

@@ -4,6 +4,7 @@
 import { esc, f0, f1, f2 } from './engine.js';
 import { getLockedWatermarkPageDataUrl, LOCKED_CMS_WATERMARK } from './pdf-export.js';
 import {
+  buildEffectiveCabinetSpec,
   buildStudioExportJson,
   calculateImmersiveRoom,
   DEFAULT_FLOOR_CABINET,
@@ -29,14 +30,26 @@ export const DEFAULT_STUDIO_STATE = {
   subTab: 'catalog', // 'catalog' | 'matrix' | 'curve' | 'room'
   searchQuery: '',
   categoryFilter: 'ALL', // 'ALL' | 'FIXED' | 'RENTAL' | 'CUSTOM'
-  primaryCabId: 'fx_1920x960',
-  secondaryCabId: 'fx_960x960',
-  pitchMm: 4.0,
+  primaryCabId: 'fx_960x960',
+  secondaryCabId: 'fx_960x1280',
+  primaryRotate: false,
+  secondaryRotate: true,
+  primaryCustomWMm: null,
+  primaryCustomHMm: null,
+  secondaryCustomWMm: null,
+  secondaryCustomHMm: null,
+  pitchMm: 2.5,
   fitMode: 'MIXED', // 'SINGLE' | 'MIXED'
+  solverPriority: 'EXACT_ONLY', // 'EXACT_ONLY' | 'NEAREST'
   rounding: 'EXACT', // 'EXACT' | 'UP' | 'DOWN'
+  qtyMode: 'AUTO', // 'AUTO' | 'COLUMNS' | 'TOTAL'
+  primaryQty: '',
+  secondaryQty: '',
+  mixedAxis: 'AUTO', // 'AUTO' | 'HORIZONTAL' | 'VERTICAL'
+  manualCells: null,
   targetUnit: 'ft', // 'ft' | 'm' | 'mm'
-  targetW: 16,
-  targetH: 10,
+  targetW: 10.5,
+  targetH: 6.3,
   sparePct: 5,
   controllerBrand: 'NOVASTAR',
   bitDepth: 8,
@@ -45,6 +58,7 @@ export const DEFAULT_STUDIO_STATE = {
     showDataRuns: true,
     showPowerRuns: false,
     showSeams: true,
+    editMode: false,
   },
   curve: {
     inputMode: 'ARC',
@@ -97,8 +111,19 @@ function getTargetDimsMm(studio) {
 }
 
 export function computeStudioSnapshot(studio) {
-  const primary = findCabinetById(studio.primaryCabId, studio.customCabinets);
-  const secondary = findCabinetById(studio.secondaryCabId, studio.customCabinets);
+  const allCabs = getAllCabinets(studio.customCabinets);
+  const primaryBase = findCabinetById(studio.primaryCabId, studio.customCabinets);
+  const secondaryBase = findCabinetById(studio.secondaryCabId, studio.customCabinets);
+  const primary = buildEffectiveCabinetSpec(primaryBase, {
+    customWMm: studio.primaryCustomWMm,
+    customHMm: studio.primaryCustomHMm,
+    rotated: Boolean(studio.primaryRotate),
+  });
+  const secondary = buildEffectiveCabinetSpec(secondaryBase, {
+    customWMm: studio.secondaryCustomWMm,
+    customHMm: studio.secondaryCustomHMm,
+    rotated: Boolean(studio.secondaryRotate),
+  });
   const { wMm, hMm } = getTargetDimsMm(studio);
   const matrix = solveCabinetMatrix({
     targetWMm: wMm,
@@ -107,10 +132,17 @@ export function computeStudioSnapshot(studio) {
     secondaryCabinet: secondary,
     fitMode: studio.fitMode,
     rounding: studio.rounding,
+    solverPriority: studio.solverPriority || 'EXACT_ONLY',
+    qtyMode: studio.qtyMode || 'AUTO',
+    primaryQty: studio.primaryQty,
+    secondaryQty: studio.secondaryQty,
+    mixedAxis: studio.mixedAxis || 'AUTO',
+    catalog: allCabs,
     pitchMm: studio.pitchMm,
     sparePct: studio.sparePct,
     controllerBrand: studio.controllerBrand,
     bitDepth: studio.bitDepth,
+    manualCells: studio.manualCells || null,
   });
   const curveCab = findCabinetById(studio.curve.cabinetId, studio.customCabinets);
   const curve = planCurvedScreen({
@@ -128,9 +160,9 @@ export function computeStudioSnapshot(studio) {
   return { matrix, curve, room, primary, secondary };
 }
 
-function buildInspectPanelHtml(cell) {
+function buildInspectPanelHtml(cell, allowActions = true) {
   if (!cell) {
-    return `<div class="studio-inspect-empty">Tap or click any cabinet in the matrix to inspect its exact dimensions, weight, wattage, data port, and AC branch group.</div>`;
+    return `<div class="studio-inspect-empty">Tap any cabinet to inspect exact dimensions, weight, wattage, data port &amp; AC branch. Turn on <strong>Drag/Edit</strong> to move, swap, rotate, or delete cabinets with magnetic snapping.</div>`;
   }
   const dims = formatDimAll(cell.wMm, cell.hMm);
   return `
@@ -146,6 +178,12 @@ function buildInspectPanelHtml(cell) {
       ${cell.maxCurveLockDeg > 0 ? `<div><small>Curve Lock</small><strong class="mono">±${cell.maxCurveLockDeg}° max</strong></div>` : ''}
       ${cell.unitRateInr > 0 ? `<div><small>Custom Unit Rate</small><strong class="mono">₹${f0(cell.unitRateInr)}</strong></div>` : ''}
     </div>
+    ${allowActions ? `
+      <div class="studio-cell-actions">
+        <button type="button" class="chip" data-cell-rotate="${esc(cell.id)}">↻ Rotate 90°</button>
+        <button type="button" class="chip danger" data-cell-delete="${esc(cell.id)}">🗑 Delete Cabinet</button>
+      </div>
+    ` : ''}
   `;
 }
 
@@ -315,20 +353,52 @@ function buildCatalogViewHtml(studio) {
   `;
 }
 
+function buildMatchStatusBadge(matrix) {
+  if (matrix.isExactMatch) {
+    return `<span class="badge green studio-match-badge">✓ EXACT MATCH (0 mm gap)</span>`;
+  }
+  const dw = Math.round(matrix.deltaWMm);
+  const dh = Math.round(matrix.deltaHMm);
+  const fmtSigned = (v) => (v > 0 ? `+${v}` : `${v}`);
+  const dwFt = (dw / 304.8).toFixed(2);
+  const dhFt = (dh / 304.8).toFixed(2);
+  return `<span class="badge amber studio-match-badge">Gap: ${fmtSigned(dw)} mm (${dw >= 0 ? `+${dwFt}` : dwFt} ft) W • ${fmtSigned(dh)} mm (${dh >= 0 ? `+${dhFt}` : dhFt} ft) H</span>`;
+}
+
 function buildMatrixViewHtml(studio, matrix) {
   const all = getAllCabinets(studio.customCabinets);
   const cabOptions = (selectedId) => all.map((c) => `
     <option value="${esc(c.id)}" ${c.id === selectedId ? 'selected' : ''}>${esc(c.sku)} — ${c.wMm}×${c.hMm}mm (${c.isCustom ? 'Custom' : c.category})</option>
   `).join('');
 
+  const pBase = findCabinetById(studio.primaryCabId, studio.customCabinets);
+  const sBase = findCabinetById(studio.secondaryCabId, studio.customCabinets);
+  const pEff = buildEffectiveCabinetSpec(pBase, {
+    customWMm: studio.primaryCustomWMm,
+    customHMm: studio.primaryCustomHMm,
+    rotated: Boolean(studio.primaryRotate),
+  });
+  const sEff = buildEffectiveCabinetSpec(sBase, {
+    customWMm: studio.secondaryCustomWMm,
+    customHMm: studio.secondaryCustomHMm,
+    rotated: Boolean(studio.secondaryRotate),
+  });
+  const solverPriority = studio.solverPriority || 'EXACT_ONLY';
+  const qtyMode = studio.qtyMode || 'AUTO';
+  const exactOpts = matrix.exactOptions || [];
+  const pCountInLayout = matrix.cells.filter((c) => !c.isSecondary).length;
+  const sCountInLayout = matrix.cells.filter((c) => c.isSecondary).length;
+  const pBaseRows = Math.max(1, Math.round(matrix.targetHMm / Math.max(100, pEff.hMm)));
+  const qtyLabel = qtyMode === 'COLUMNS' ? 'Columns' : (qtyMode === 'TOTAL' ? 'Total Qty (pcs)' : 'Auto Qty');
+
   return `
     <div class="card accent-cyan">
       <div class="card-header">
         <div>
           <h2 class="card-title">Matrix Solver &amp; Auto-Fit Controls</h2>
-          <p class="card-sub">Single or Mixed-Cabinet Auto-Fit (e.g., 1920×960 + 960×960 or 500×1000 + 500×500)</p>
+          <p class="card-sub">Exact-Match Mixed Solver, inline W×H mm override, 90° rotation &amp; explicit cabinet quantities</p>
         </div>
-        <span class="badge">${esc(matrix.fitMode)} • ${esc(matrix.rounding)}</span>
+        ${buildMatchStatusBadge(matrix)}
       </div>
 
       <div class="field-grid cols-3">
@@ -350,16 +420,95 @@ function buildMatrixViewHtml(studio, matrix) {
         </div>
       </div>
 
-      <div class="field-grid">
-        <div class="field">
-          <label for="sm-pri">Primary Cabinet</label>
-          <select id="sm-pri">${cabOptions(studio.primaryCabId)}</select>
+      <div class="studio-priority-row">
+        <div class="studio-priority-group">
+          <span class="studio-mini-lbl">Solver Priority</span>
+          <div class="segmented" role="tablist" aria-label="Solver Priority">
+            <button type="button" data-sm-prio="EXACT_ONLY" class="${solverPriority === 'EXACT_ONLY' ? 'active' : ''}">Exact Target Only</button>
+            <button type="button" data-sm-prio="NEAREST" class="${solverPriority === 'NEAREST' ? 'active' : ''}">Nearest Fit</button>
+          </div>
         </div>
-        <div class="field">
-          <label for="sm-sec">Secondary Fill Cabinet (Mixed Mode)</label>
-          <select id="sm-sec" ${studio.fitMode === 'MIXED' ? '' : 'disabled'}>${cabOptions(studio.secondaryCabId)}</select>
+        <div class="studio-priority-group">
+          <span class="studio-mini-lbl">Qty Override</span>
+          <div class="segmented" role="tablist" aria-label="Quantity Input Mode">
+            <button type="button" data-sm-qtymode="AUTO" class="${qtyMode === 'AUTO' ? 'active' : ''}">Auto</button>
+            <button type="button" data-sm-qtymode="COLUMNS" class="${qtyMode === 'COLUMNS' ? 'active' : ''}">Cols</button>
+            <button type="button" data-sm-qtymode="TOTAL" class="${qtyMode === 'TOTAL' ? 'active' : ''}">Total</button>
+          </div>
         </div>
       </div>
+
+      <div class="studio-cab-order-grid">
+        <div class="studio-order-box primary">
+          <div class="studio-order-head">
+            <strong>1. Primary Cabinet <small>(Left / Top First)</small></strong>
+            <button type="button" id="btn-swap-pri" class="chip" title="Swap Width and Height (Rotate 90°)">⇄ Swap W×H (90°)</button>
+          </div>
+          <div class="field">
+            <select id="sm-pri" aria-label="Primary Cabinet">${cabOptions(studio.primaryCabId)}</select>
+          </div>
+          <div class="field-grid cols-3">
+            <div class="field">
+              <label for="sm-pri-w">Width (mm)</label>
+              <input id="sm-pri-w" type="number" min="150" max="3000" step="10" value="${pEff.wMm}" />
+            </div>
+            <div class="field">
+              <label for="sm-pri-h">Height (mm)</label>
+              <input id="sm-pri-h" type="number" min="150" max="3000" step="10" value="${pEff.hMm}" />
+            </div>
+            <div class="field">
+              <label for="sm-pri-qty">Primary ${qtyLabel}</label>
+              <input id="sm-pri-qty" type="number" min="0" max="200" step="1" value="${esc(studio.primaryQty ?? '')}" placeholder="${qtyMode === 'COLUMNS' ? String(Math.round(pCountInLayout / pBaseRows) || 2) : String(pCountInLayout)}" />
+            </div>
+          </div>
+          <div class="studio-order-hint mono">Active: ${pEff.wMm}×${pEff.hMm} mm • ${pCountInLayout} pcs placed left${studio.primaryRotate ? ' • Rotated 90°' : ''}</div>
+        </div>
+
+        <div class="studio-order-box secondary">
+          <div class="studio-order-head">
+            <strong>2. Secondary Fill <small>(Right / Remaining Edge)</small></strong>
+            <button type="button" id="btn-swap-sec" class="chip" title="Swap Width and Height (Rotate 90°)">⇄ Swap W×H (90°)</button>
+          </div>
+          <div class="field">
+            <select id="sm-sec" aria-label="Secondary Fill Cabinet">${cabOptions(studio.secondaryCabId)}</select>
+          </div>
+          <div class="field-grid cols-3">
+            <div class="field">
+              <label for="sm-sec-w">Width (mm)</label>
+              <input id="sm-sec-w" type="number" min="150" max="3000" step="10" value="${sEff.wMm}" />
+            </div>
+            <div class="field">
+              <label for="sm-sec-h">Height (mm)</label>
+              <input id="sm-sec-h" type="number" min="150" max="3000" step="10" value="${sEff.hMm}" />
+            </div>
+            <div class="field">
+              <label for="sm-sec-qty">Secondary ${qtyLabel}</label>
+              <input id="sm-sec-qty" type="number" min="0" max="200" step="1" value="${esc(studio.secondaryQty ?? '')}" placeholder="${qtyMode === 'COLUMNS' ? String(sCountInLayout > 0 ? 1 : 0) : String(sCountInLayout)}" />
+            </div>
+          </div>
+          <div class="studio-order-hint mono">Active: ${sEff.wMm}×${sEff.hMm} mm • ${sCountInLayout} pcs placed right${studio.secondaryRotate ? ' • Rotated 90°' : ''}</div>
+        </div>
+      </div>
+
+      ${exactOpts.length > 0 ? `
+        <div class="studio-exact-panel">
+          <div class="studio-exact-head">
+            <strong>🎯 Exact-Match Combinatorial Options (${matrix.targetWMm}×${matrix.targetHMm} mm)</strong>
+            <span class="card-sub">Tap any option to apply immediately</span>
+          </div>
+          <div class="studio-exact-chips">
+            ${exactOpts.map((opt) => {
+              const isCurrent = matrix.isExactMatch
+                && matrix.totalWMm === opt.totalWMm
+                && matrix.totalHMm === opt.totalHMm
+                && matrix.totalCabinets === opt.totalCabinets;
+              return `<button type="button" class="studio-exact-chip ${isCurrent ? 'active' : ''}" data-exact-opt="${esc(opt.id)}">${esc(opt.displayLabel)}</button>`;
+            }).join('')}
+          </div>
+        </div>
+      ` : (solverPriority === 'EXACT_ONLY' ? `
+        <div class="alert">No exact single or 2-cabinet mix hits <strong>${matrix.targetWMm}×${matrix.targetHMm} mm</strong> within ±2 mm across the catalog. Switch to <strong>Nearest Fit</strong> or enter custom W×H mm above.</div>
+      ` : '')}
 
       <div class="field-grid cols-3">
         <div class="field">
@@ -395,7 +544,7 @@ function buildMatrixViewHtml(studio, matrix) {
       <div class="metric-box">
         <div class="metric-label">Exact Size</div>
         <div class="metric-value">${f2(matrix.totalWFt)}×${f2(matrix.totalHFt)} ft</div>
-        <div class="metric-note">${f2(matrix.totalWM)}×${f2(matrix.totalHM)} m • ${esc(matrix.aspectRatio)}</div>
+        <div class="metric-note">${matrix.totalWMm}×${matrix.totalHMm} mm • ${esc(matrix.aspectRatio)}</div>
       </div>
       <div class="metric-box">
         <div class="metric-label">Resolution</div>
@@ -418,11 +567,15 @@ function buildMatrixViewHtml(studio, matrix) {
       <div class="card-header">
         <div>
           <h2 class="card-title">Interactive Cabinet Matrix Preview</h2>
-          <p class="card-sub">Drag to pan • Pinch/wheel to zoom • Tap any cabinet to inspect specs &amp; cabling runs</p>
+          <p class="card-sub">${studio.matrixOpts.editMode ? 'Drag/Edit ON: drag any cabinet to snap to edges or drop on another to swap' : 'Pan/Zoom mode • Toggle Drag/Edit to move, swap, rotate or delete cabinets'}</p>
         </div>
-        <button type="button" id="btn-open-fs-matrix" class="chip active">⛶ Full Screen</button>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          ${matrix.isManualLayout ? `<button type="button" id="btn-reset-manual-mx" class="chip">↺ Reset Layout</button>` : ''}
+          <button type="button" id="btn-open-fs-matrix" class="chip active">⛶ Full Screen</button>
+        </div>
       </div>
       <div class="studio-matrix-toolbar">
+        <button type="button" class="chip ${studio.matrixOpts.editMode ? 'active' : ''}" data-mx-opt="editMode">✋ Drag/Edit</button>
         <button type="button" class="chip ${studio.matrixOpts.showLabels ? 'active' : ''}" data-mx-opt="showLabels">Labels</button>
         <button type="button" class="chip ${studio.matrixOpts.showSeams ? 'active' : ''}" data-mx-opt="showSeams">Seams</button>
         <button type="button" class="chip ${studio.matrixOpts.showDataRuns ? 'active' : ''}" data-mx-opt="showDataRuns">Data Runs</button>
@@ -434,12 +587,12 @@ function buildMatrixViewHtml(studio, matrix) {
       <div class="studio-canvas-shell">
         <canvas id="studio-matrix-canvas" class="studio-matrix-canvas" aria-label="Interactive cabinet matrix canvas"></canvas>
       </div>
-      <div id="studio-inspect-box" class="studio-inspect-box">${buildInspectPanelHtml(selectedInspectCell)}</div>
+      <div id="studio-inspect-box" class="studio-inspect-box">${buildInspectPanelHtml(selectedInspectCell, true)}</div>
     </div>
 
     <div class="card">
       <div class="card-header">
-        <h2 class="card-title">Exact Cabinet Breakdown &amp; Spares</h2>
+        <h2 class="card-title">Cabinet Breakdown (Grouped by Exact W×H mm) &amp; Spares</h2>
         <span class="badge green">${matrix.sparePct}% Spares: +${matrix.spareModules} mod / +${matrix.spareCabinets} cab</span>
       </div>
       <div class="table-wrap">
@@ -720,12 +873,12 @@ export function openStudioMatrixModal(studio) {
   const inspectEl = document.getElementById('studio-fs-inspect');
   if (!canvas) return;
   if (modalMatrixCtrl) { modalMatrixCtrl.destroy(); modalMatrixCtrl = null; }
-  if (inspectEl) inspectEl.innerHTML = buildInspectPanelHtml(selectedInspectCell);
+  if (inspectEl) inspectEl.innerHTML = buildInspectPanelHtml(selectedInspectCell, false);
 
   setTimeout(() => {
     modalMatrixCtrl = mountMatrixViewport(canvas, matrix, studio.matrixOpts, (cell) => {
       selectedInspectCell = cell;
-      if (inspectEl) inspectEl.innerHTML = buildInspectPanelHtml(cell);
+      if (inspectEl) inspectEl.innerHTML = buildInspectPanelHtml(cell, false);
     });
   }, 20);
 
@@ -1002,8 +1155,15 @@ export function renderStudioTab({
 
   // ── MATRIX EVENTS ─────────────────────────────────────────────────────────
   if (studio.subTab === 'matrix') {
-    const bindChange = (sel, fn) => container.querySelector(sel)?.addEventListener('change', (e) => { fn(e); onSave(); rerender(); });
+    const clearManual = () => { studio.manualCells = null; selectedInspectCell = null; };
+    const bindChange = (sel, fn) => container.querySelector(sel)?.addEventListener('change', (e) => {
+      fn(e);
+      onSave();
+      rerender();
+    });
+
     bindChange('#sm-unit', (e) => {
+      clearManual();
       const next = e.target.value;
       const { wMm, hMm } = getTargetDimsMm(studio);
       studio.targetUnit = next;
@@ -1011,16 +1171,167 @@ export function renderStudioTab({
       else if (next === 'm') { studio.targetW = Number(mmToM(wMm).toFixed(2)); studio.targetH = Number(mmToM(hMm).toFixed(2)); }
       else { studio.targetW = Number(mmToFt(wMm).toFixed(1)); studio.targetH = Number(mmToFt(hMm).toFixed(1)); }
     });
-    bindChange('#sm-w', (e) => { studio.targetW = Math.max(0.5, Number(e.target.value) || 1); });
-    bindChange('#sm-h', (e) => { studio.targetH = Math.max(0.5, Number(e.target.value) || 1); });
+    bindChange('#sm-w', (e) => { clearManual(); studio.targetW = Math.max(0.5, Number(e.target.value) || 1); studio.primaryQty = ''; studio.secondaryQty = ''; studio.qtyMode = 'AUTO'; });
+    bindChange('#sm-h', (e) => { clearManual(); studio.targetH = Math.max(0.5, Number(e.target.value) || 1); studio.primaryQty = ''; studio.secondaryQty = ''; studio.qtyMode = 'AUTO'; });
+
     bindChange('#sm-pri', (e) => {
+      clearManual();
       studio.primaryCabId = e.target.value;
+      studio.primaryCustomWMm = null;
+      studio.primaryCustomHMm = null;
+      studio.primaryRotate = false;
       const c = findCabinetById(studio.primaryCabId, studio.customCabinets);
       studio.pitchMm = c.defaultPitch;
     });
-    bindChange('#sm-sec', (e) => { studio.secondaryCabId = e.target.value; });
-    bindChange('#sm-fit', (e) => { studio.fitMode = e.target.value; });
-    bindChange('#sm-round', (e) => { studio.rounding = e.target.value; });
+    bindChange('#sm-sec', (e) => {
+      clearManual();
+      studio.secondaryCabId = e.target.value;
+      studio.secondaryCustomWMm = null;
+      studio.secondaryCustomHMm = null;
+      studio.secondaryRotate = false;
+      studio.fitMode = 'MIXED';
+    });
+
+    // Inline custom W×H mm inputs (preserve rotation flag by storing unrotated custom size)
+    bindChange('#sm-pri-w', (e) => {
+      clearManual();
+      const val = Math.max(150, Math.round(Number(e.target.value) || 960));
+      const pBase = findCabinetById(studio.primaryCabId, studio.customCabinets);
+      if (studio.primaryRotate) {
+        studio.primaryCustomHMm = val;
+        if (studio.primaryCustomWMm == null) studio.primaryCustomWMm = pBase.wMm;
+      } else {
+        studio.primaryCustomWMm = val;
+      }
+    });
+    bindChange('#sm-pri-h', (e) => {
+      clearManual();
+      const val = Math.max(150, Math.round(Number(e.target.value) || 960));
+      const pBase = findCabinetById(studio.primaryCabId, studio.customCabinets);
+      if (studio.primaryRotate) {
+        studio.primaryCustomWMm = val;
+        if (studio.primaryCustomHMm == null) studio.primaryCustomHMm = pBase.hMm;
+      } else {
+        studio.primaryCustomHMm = val;
+      }
+    });
+    bindChange('#sm-sec-w', (e) => {
+      clearManual();
+      const val = Math.max(150, Math.round(Number(e.target.value) || 960));
+      const sBase = findCabinetById(studio.secondaryCabId, studio.customCabinets);
+      if (studio.secondaryRotate) {
+        studio.secondaryCustomHMm = val;
+        if (studio.secondaryCustomWMm == null) studio.secondaryCustomWMm = sBase.wMm;
+      } else {
+        studio.secondaryCustomWMm = val;
+      }
+      studio.fitMode = 'MIXED';
+    });
+    bindChange('#sm-sec-h', (e) => {
+      clearManual();
+      const val = Math.max(150, Math.round(Number(e.target.value) || 960));
+      const sBase = findCabinetById(studio.secondaryCabId, studio.customCabinets);
+      if (studio.secondaryRotate) {
+        studio.secondaryCustomWMm = val;
+        if (studio.secondaryCustomHMm == null) studio.secondaryCustomHMm = sBase.hMm;
+      } else {
+        studio.secondaryCustomHMm = val;
+      }
+      studio.fitMode = 'MIXED';
+    });
+
+    // Explicit Primary & Secondary Qty overrides
+    bindChange('#sm-pri-qty', (e) => {
+      clearManual();
+      const raw = e.target.value.trim();
+      studio.primaryQty = raw === '' ? '' : Math.max(0, Math.floor(Number(raw) || 0));
+      if (studio.qtyMode === 'AUTO' && raw !== '') studio.qtyMode = 'COLUMNS';
+    });
+    bindChange('#sm-sec-qty', (e) => {
+      clearManual();
+      const raw = e.target.value.trim();
+      studio.secondaryQty = raw === '' ? '' : Math.max(0, Math.floor(Number(raw) || 0));
+      if (studio.qtyMode === 'AUTO' && raw !== '') studio.qtyMode = 'COLUMNS';
+      if (Number(studio.secondaryQty) > 0) studio.fitMode = 'MIXED';
+    });
+
+    // Quick Swap W×H (Rotate 90°) buttons
+    container.querySelector('#btn-swap-pri')?.addEventListener('click', () => {
+      clearManual();
+      studio.primaryRotate = !studio.primaryRotate;
+      onSave();
+      showToast('Swapped Primary W×H (90°)');
+      rerender();
+    });
+    container.querySelector('#btn-swap-sec')?.addEventListener('click', () => {
+      clearManual();
+      studio.secondaryRotate = !studio.secondaryRotate;
+      onSave();
+      showToast('Swapped Secondary W×H (90°)');
+      rerender();
+    });
+
+    // Solver Priority toggle
+    container.querySelectorAll('[data-sm-prio]').forEach((b) => {
+      b.addEventListener('click', () => {
+        clearManual();
+        studio.solverPriority = b.dataset.smPrio;
+        if (studio.solverPriority === 'EXACT_ONLY') {
+          studio.qtyMode = 'AUTO';
+          studio.primaryQty = '';
+          studio.secondaryQty = '';
+        }
+        onSave();
+        rerender();
+      });
+    });
+
+    // Qty Mode switcher (Auto / Cols / Total)
+    container.querySelectorAll('[data-sm-qtymode]').forEach((b) => {
+      b.addEventListener('click', () => {
+        clearManual();
+        studio.qtyMode = b.dataset.smQtymode;
+        if (studio.qtyMode === 'AUTO') {
+          studio.primaryQty = '';
+          studio.secondaryQty = '';
+        }
+        onSave();
+        rerender();
+      });
+    });
+
+    // Clickable Exact-Match Mixed Solver option chips
+    container.querySelectorAll('[data-exact-opt]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const opt = (matrix.exactOptions || []).find((o) => o.id === b.dataset.exactOpt);
+        if (!opt) return;
+        clearManual();
+        studio.solverPriority = 'EXACT_ONLY';
+        studio.qtyMode = 'AUTO';
+        studio.primaryQty = '';
+        studio.secondaryQty = '';
+        studio.mixedAxis = opt.orientation;
+        studio.primaryCabId = opt.primaryCabId;
+        studio.primaryRotate = Boolean(opt.primaryRotated);
+        studio.primaryCustomWMm = opt.primaryRotated ? opt.primaryHMm : opt.primaryWMm;
+        studio.primaryCustomHMm = opt.primaryRotated ? opt.primaryWMm : opt.primaryHMm;
+        if (opt.secondaryCabId && opt.secondaryQty > 0) {
+          studio.fitMode = 'MIXED';
+          studio.secondaryCabId = opt.secondaryCabId;
+          studio.secondaryRotate = Boolean(opt.secondaryRotated);
+          studio.secondaryCustomWMm = opt.secondaryRotated ? opt.secondaryHMm : opt.secondaryWMm;
+          studio.secondaryCustomHMm = opt.secondaryRotated ? opt.secondaryWMm : opt.secondaryHMm;
+        } else {
+          studio.fitMode = 'SINGLE';
+        }
+        onSave();
+        showToast(`Applied ${opt.displayLabel}`);
+        rerender();
+      });
+    });
+
+    bindChange('#sm-fit', (e) => { clearManual(); studio.fitMode = e.target.value; });
+    bindChange('#sm-round', (e) => { clearManual(); studio.rounding = e.target.value; });
     bindChange('#sm-pitch', (e) => { studio.pitchMm = Math.max(0.5, Number(e.target.value) || 2.5); });
 
     container.querySelectorAll('[data-sm-spare]').forEach((b) => {
@@ -1029,14 +1340,64 @@ export function renderStudioTab({
     container.querySelectorAll('[data-sm-brand]').forEach((b) => {
       b.addEventListener('click', () => { studio.controllerBrand = b.dataset.smBrand; onSave(); rerender(); });
     });
+    container.querySelector('#btn-reset-manual-mx')?.addEventListener('click', () => {
+      clearManual();
+      onSave();
+      showToast('Reset to solver layout');
+      rerender();
+    });
+
+    const wireInspectActions = () => {
+      const inspectBox = container.querySelector('#studio-inspect-box');
+      if (!inspectBox) return;
+      inspectBox.querySelector('[data-cell-rotate]')?.addEventListener('click', (e) => {
+        const cid = e.currentTarget.dataset.cellRotate;
+        const source = Array.isArray(studio.manualCells) && studio.manualCells.length ? studio.manualCells : matrix.cells;
+        studio.manualCells = source.map((c) => (
+          c.id === cid ? { ...c, wMm: c.hMm, hMm: c.wMm } : { ...c }
+        ));
+        onSave();
+        showToast(`Rotated ${cid} 90°`);
+        rerender();
+      });
+      inspectBox.querySelector('[data-cell-delete]')?.addEventListener('click', (e) => {
+        const cid = e.currentTarget.dataset.cellDelete;
+        const source = Array.isArray(studio.manualCells) && studio.manualCells.length ? studio.manualCells : matrix.cells;
+        const next = source.filter((c) => c.id !== cid);
+        if (next.length === 0) {
+          showToast('Cannot delete the last cabinet');
+          return;
+        }
+        studio.manualCells = next;
+        selectedInspectCell = null;
+        onSave();
+        showToast(`Removed ${cid} — recalculated BOM`);
+        rerender();
+      });
+    };
+    wireInspectActions();
 
     const mxCanvas = container.querySelector('#studio-matrix-canvas');
     const inspectBox = container.querySelector('#studio-inspect-box');
     if (mxCanvas) {
-      activeMatrixCtrl = mountMatrixViewport(mxCanvas, matrix, studio.matrixOpts, (cell) => {
-        selectedInspectCell = cell;
-        if (inspectBox) inspectBox.innerHTML = buildInspectPanelHtml(cell);
-      });
+      activeMatrixCtrl = mountMatrixViewport(
+        mxCanvas,
+        matrix,
+        { ...studio.matrixOpts, selectedCellId: selectedInspectCell?.id || null },
+        (cell) => {
+          selectedInspectCell = cell;
+          if (inspectBox) {
+            inspectBox.innerHTML = buildInspectPanelHtml(cell, true);
+            wireInspectActions();
+          }
+        },
+        (nextCells, actionType) => {
+          studio.manualCells = nextCells;
+          onSave();
+          showToast(actionType === 'swap' ? 'Cabinets swapped — recalculated BOM' : 'Cabinet snapped — recalculated BOM');
+          rerender();
+        },
+      );
     }
     container.querySelectorAll('[data-mx-opt]').forEach((b) => {
       b.addEventListener('click', () => {
@@ -1044,7 +1405,8 @@ export function renderStudioTab({
         studio.matrixOpts[key] = !studio.matrixOpts[key];
         b.classList.toggle('active', studio.matrixOpts[key]);
         onSave();
-        activeMatrixCtrl?.setOptions(studio.matrixOpts);
+        if (key === 'editMode') rerender();
+        else activeMatrixCtrl?.setOptions(studio.matrixOpts);
       });
     });
     container.querySelector('#mx-zoom-in')?.addEventListener('click', () => activeMatrixCtrl?.zoomIn());
