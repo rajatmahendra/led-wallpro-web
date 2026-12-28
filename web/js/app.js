@@ -320,6 +320,7 @@ function syncQuotaReadouts() {
       });
     });
   });
+  syncExportPopoverContext();
 }
 
 async function refreshMonthlyQuota() {
@@ -622,7 +623,7 @@ function syncEntitlementDebugObject() {
     lastEvent: d.lastEvent,
     lastCheckedAt: d.lastCheckedAt,
     serverVerified: Boolean(ent.serverVerified),
-    swCache: 'led-wallpro-v23',
+    swCache: 'led-wallpro-v25',
   };
 }
 
@@ -2948,7 +2949,7 @@ function syncExportPopoverContext() {
     } else if (ent.hasFullAccess) {
       pdfSub.textContent = 'Flattened watermarked 2-Page PDF (w/ 3D)';
     } else {
-      const used = Number(authState.monthlyQuota?.used || 0);
+      const used = Math.max(0, Number(authState.quota?.used ?? authState.monthlyQuota?.used ?? 0));
       pdfSub.textContent = `Standard PDF (${used}/${PRO_MONTHLY_QUOTE_LIMIT} used this month)`;
     }
   }
@@ -3804,10 +3805,24 @@ function renderSavedProjectsList() {
 
 let sessionReqSeq = 0;
 
+function isUiDebugMode() {
+  try {
+    return typeof location !== 'undefined' && /[?&]debug=1\b/.test(String(location.search || ''));
+  } catch {
+    return false;
+  }
+}
+
 function renderAuthDiagnostics() {
   syncEntitlementDebugObject();
   const box = document.getElementById('auth-debug-readout');
   if (!box) return;
+  const showDebug = isUiDebugMode();
+  box.classList.toggle('hidden', !showDebug);
+  if (!showDebug) {
+    box.innerHTML = '';
+    return;
+  }
   const d = getAuthDiagnostics();
   const ent = getEnt();
   const statusClass = (st) => (st === 'ok' || st === 'ok_core_only' ? 'ok' : (st === 'error' || st === 'exception' || st === 'row_missing_or_rls' || st === 'sdk_missing' ? 'err' : ''));
@@ -3840,6 +3855,12 @@ function renderAuthDiagnostics() {
 function renderProfileModalContents() {
   if (!authState.user) return;
   const ent = getEnt();
+  const isEnterpriseOrAdmin = Boolean(
+    ent.hasFullAccess ||
+    ent.isAdmin ||
+    authState.quota?.is_admin === true ||
+    authState.quota?.plan === 'enterprise'
+  );
   const emailSub = document.getElementById('profile-email-sub');
   const planCard = document.getElementById('profile-plan-card');
   const brandBadge = document.getElementById('profile-brand-badge');
@@ -3853,38 +3874,39 @@ function renderProfileModalContents() {
   if (emailSub) emailSub.textContent = authState.user.email || 'Signed in';
 
   const statusText = authState.profile?.subscription_status || 'inactive';
-  const tierLabel = ent.hasFullAccess ? 'ENTERPRISE' : ent.isPro ? 'PRO' : (authState.profile?.plan || authState.profile?.plan_tier || 'free').toUpperCase();
+  const tierLabel = isEnterpriseOrAdmin ? 'ENTERPRISE' : (ent.isPro ? 'PRO' : 'FREE');
   const expiryText = formatExpiryDate(authState.profile?.expires_at);
-  const quotaLine = ent.hasFullAccess
+  const quotaLine = isEnterpriseOrAdmin
     ? 'Quotations: Unlimited'
-    : (ent.isPro ? `Quotations: ${Number(authState.monthlyQuota?.used || 0)} / ${PRO_MONTHLY_QUOTE_LIMIT} used this month` : 'Quotations: Upgrade to Pro');
+    : (ent.isPro ? `Quotations: ${Number(authState.quota?.used ?? authState.monthlyQuota?.used ?? 0)} / ${PRO_MONTHLY_QUOTE_LIMIT} used this month` : 'Quotations: Upgrade to Pro');
 
   if (planCard) {
+    const showDebug = isUiDebugMode();
     const diag = getAuthDiagnostics();
     const diagErr = diag.profileError || diag.getUserError || diag.getSessionError || '';
-    planCard.className = `plan-status-box ${ent.hasFullAccess ? 'enterprise' : ent.isPro ? 'pro' : ''}`;
+    planCard.className = `plan-status-box ${isEnterpriseOrAdmin ? 'enterprise' : ent.isPro ? 'pro' : ''}`;
     planCard.innerHTML = `
       <div style="min-width:0;flex:1;">
         <div style="display:flex;align-items:center;gap:8px;">
           <strong>${esc(tierLabel)} Plan</strong>
-          <span class="badge ${ent.hasFullAccess ? 'amber' : ent.isPro ? 'green' : ''}">${esc(ent.hasFullAccess ? 'ENTERPRISE' : statusText.toUpperCase())}</span>
+          <span class="badge ${isEnterpriseOrAdmin ? 'amber' : ent.isPro ? 'green' : ''}">${esc(isEnterpriseOrAdmin ? 'ENTERPRISE' : statusText.toUpperCase())}</span>
         </div>
-        <div class="card-sub" style="margin-top:3px;">Expires: <span class="mono">${esc(expiryText)}</span></div>
+        <div class="card-sub" style="margin-top:3px;">${isEnterpriseOrAdmin ? 'Full Enterprise access active' : `Expires: <span class="mono">${esc(expiryText)}</span>`}</div>
         <div class="card-sub" style="margin-top:2px;"><strong>${esc(quotaLine)}</strong></div>
-        <div class="mono" style="font-size:10px;color:var(--text-muted);margin-top:4px;word-break:break-all;">id=${esc(authState.user.id)} • plan=${esc(authState.profile?.plan ?? authState.profile?.plan_tier ?? 'null')} • quotaPlan=${esc(authState.quota?.plan ?? 'null')} • admin=${ent.isAdmin}</div>
-        ${diagErr ? `<div style="font-size:10px;color:var(--red);margin-top:2px;word-break:break-word;">err: ${esc(diagErr)}</div>` : ''}
+        ${showDebug ? `<div class="mono" style="font-size:10px;color:var(--text-muted);margin-top:4px;word-break:break-all;">id=${esc(authState.user.id)} • plan=${esc(authState.profile?.plan ?? authState.profile?.plan_tier ?? 'null')} • quotaPlan=${esc(authState.quota?.plan ?? 'null')} • admin=${ent.isAdmin}</div>` : ''}
+        ${showDebug && diagErr ? `<div style="font-size:10px;color:var(--red);margin-top:2px;word-break:break-word;">err: ${esc(diagErr)}</div>` : ''}
       </div>
-      <span class="badge ${ent.isPro ? 'green' : 'amber'}">${ent.hasFullAccess ? 'ENTERPRISE' : ent.isPro ? 'PRO' : 'FREE'}</span>
+      <span class="badge ${isEnterpriseOrAdmin ? 'amber' : ent.isPro ? 'green' : ''}">${esc(tierLabel)}</span>
     `;
   }
 
   if (brandBadge) {
-    brandBadge.textContent = ent.hasFullAccess ? 'ENTERPRISE' : 'PRO';
-    brandBadge.className = `badge ${ent.hasFullAccess ? 'amber' : ent.isPro ? 'green' : ''}`;
+    brandBadge.textContent = isEnterpriseOrAdmin ? 'ENTERPRISE' : (ent.isPro ? 'PRO' : 'FREE');
+    brandBadge.className = `badge ${isEnterpriseOrAdmin ? 'amber' : ent.isPro ? 'green' : ''}`;
   }
-  brandLocked?.classList.toggle('hidden', ent.isPro);
+  brandLocked?.classList.toggle('hidden', isEnterpriseOrAdmin || ent.isPro);
   if (upgradeBtn) {
-    upgradeBtn.classList.toggle('hidden', ent.hasFullAccess);
+    upgradeBtn.classList.toggle('hidden', isEnterpriseOrAdmin);
     upgradeBtn.textContent = ent.isPro ? 'Upgrade to Enterprise (Unlimited)' : 'Upgrade to Pro';
   }
 

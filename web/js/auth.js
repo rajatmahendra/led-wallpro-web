@@ -15,19 +15,17 @@ export const PRO_MONTHLY_QUOTE_LIMIT = 20;
 export const CALCULATE_FUNCTION_NAME = 'calculate-quote';
 
 const PROFILE_COLUMNS = 'plan_tier, subscription_status, expires_at, company_name, company_gst, logo_url';
-const PROFILE_FULL_COLUMNS = `plan, ${PROFILE_COLUMNS}, role, is_admin, email`;
-const PROFILE_ADMIN_PLAN_COLUMNS = `plan, ${PROFILE_COLUMNS}, role, is_admin`;
-const PROFILE_ADMIN_COLUMNS = `${PROFILE_COLUMNS}, role, is_admin`;
-const PROFILE_PLAN_ONLY_ADMIN_COLUMNS = `plan, subscription_status, expires_at, company_name, company_gst, logo_url, role, is_admin`;
-const PROFILE_ROLE_ONLY_COLUMNS = `${PROFILE_COLUMNS}, role`;
+const PROFILE_FULL_COLUMNS = `plan, ${PROFILE_COLUMNS}, is_admin, email`;
+const PROFILE_ADMIN_PLAN_COLUMNS = `plan, ${PROFILE_COLUMNS}, is_admin`;
+const PROFILE_ADMIN_COLUMNS = `${PROFILE_COLUMNS}, is_admin`;
+const PROFILE_PLAN_ONLY_ADMIN_COLUMNS = `plan, subscription_status, expires_at, company_name, company_gst, logo_url, is_admin`;
 const PROFILE_CORE_COLUMNS = 'plan_tier, subscription_status, expires_at';
 const PROFILE_MIN_PLAN_COLUMNS = 'plan, is_admin';
 const PROFILE_SELECT_VARIANTS = [
-  PROFILE_FULL_COLUMNS,
   PROFILE_ADMIN_PLAN_COLUMNS,
   PROFILE_ADMIN_COLUMNS,
+  PROFILE_FULL_COLUMNS,
   PROFILE_PLAN_ONLY_ADMIN_COLUMNS,
-  PROFILE_ROLE_ONLY_COLUMNS,
   PROFILE_COLUMNS,
   PROFILE_CORE_COLUMNS,
   PROFILE_MIN_PLAN_COLUMNS,
@@ -328,13 +326,14 @@ export function resolveEntitlements(profile, quota = null, serverEnt = null) {
   const pro = fullAccess || (rawResolvedPlan === 'pro' && (activeSub || quotaPlan === 'pro' || serverEnt?.isPro === true || profile?.plan === 'pro'));
   const isStrictPro = Boolean(!fullAccess && !admin && pro && rawResolvedPlan === 'pro');
 
+  const rawLimit = quota?.limit != null
+    ? Number(quota.limit)
+    : (serverEnt?.monthlyQuoteLimit != null ? Number(serverEnt.monthlyQuoteLimit) : (pro ? PRO_MONTHLY_QUOTE_LIMIT : 0));
   const limit = fullAccess
     ? null
-    : (quota?.limit != null ? Number(quota.limit) : (serverEnt?.monthlyQuoteLimit != null ? Number(serverEnt.monthlyQuoteLimit) : (pro ? PRO_MONTHLY_QUOTE_LIMIT : 0)));
+    : (pro ? Math.min(PRO_MONTHLY_QUOTE_LIMIT, (Number.isFinite(rawLimit) && rawLimit > 0) ? rawLimit : PRO_MONTHLY_QUOTE_LIMIT) : 0);
   const used = Math.max(0, Number(quota?.used ?? serverEnt?.monthlyQuoteUsed ?? 0));
-  const remaining = fullAccess
-    ? null
-    : Math.max(0, Number(quota?.remaining ?? serverEnt?.monthlyQuoteRemaining ?? Math.max(0, (limit || 0) - used)));
+  const remaining = fullAccess ? null : Math.max(0, (limit || 0) - used);
 
   return {
     isSubscriptionActive: activeSub || fullAccess,
@@ -602,7 +601,7 @@ export async function fetchUserProfile(userId, userEmail = '') {
 
     const normalized = normalizeProfile(result.data);
     authDiagnostics.profileStatus = result.usedFallback ? 'ok_core_only' : 'ok';
-    authDiagnostics.profileError = result.fallbackReason;
+    authDiagnostics.profileError = null;
     authDiagnostics.profileRowFound = true;
     recordEntitlementDiagnostics(normalized);
     return { profile: normalized, error: null };

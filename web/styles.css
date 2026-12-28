@@ -757,10 +757,16 @@ html, body {
   background: color-mix(in srgb, var(--cyan-container) 45%, transparent);
   color: var(--on-cyan-container);
 }
-.alert.danger {
+.alert.danger,
+.alert.error {
   border-color: color-mix(in srgb, var(--red) 55%, transparent);
   background: color-mix(in srgb, var(--red-container) 55%, transparent);
   color: var(--on-red-container);
+}
+.alert.success {
+  border-color: color-mix(in srgb, var(--green) 55%, transparent);
+  background: color-mix(in srgb, var(--green-container) 55%, transparent);
+  color: var(--on-green-container);
 }
 
 .disclaimer-banner {
