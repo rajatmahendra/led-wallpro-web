@@ -38,6 +38,7 @@ import {
   fetchServerEntitlements,
   fetchUserProfile,
   formatExpiryDate,
+  formatQuotaDeniedMessage,
   getAuthDiagnostics,
   getEntitlements,
   initAuthListener,
@@ -113,6 +114,12 @@ const authState = {
 
 function getEnt() {
   return getEntitlements(authState.profile, authState.serverEnt, authState.quota);
+}
+
+function getUiPlanMode(ent = getEnt()) {
+  if (ent?.hasFullAccess || ent?.isAdmin || ent?.isEnterprise) return 'admin';
+  if (ent?.isStrictPro) return 'pro';
+  return 'free';
 }
 
 function buildServerCalcPayload(r, { forExport = false, requireFeature = '', presetId = '' } = {}) {
@@ -222,13 +229,19 @@ async function requestServerQuoteAndGate(r, { forExport = false, requireFeature 
   if (!res.ok) {
     if (res.code === 'QUOTA_EXCEEDED' || res.status === 429) {
       closeExportModal();
-      openUpgradeModal(res.error || 'Monthly Pro limit reached (20/20 quotations). Upgrade to Enterprise for unlimited access');
-      showToast('Monthly Pro limit reached (20/20 used). Upgrade to Enterprise.');
+      const qData = {
+        plan: res.quota?.plan ?? res.entitlements?.planTier ?? getEnt().planTier,
+        remaining: res.quota?.remaining ?? res.entitlements?.monthlyQuoteRemaining ?? null,
+        reason: res.error,
+      };
+      const msg = formatQuotaDeniedMessage(qData, 'Upgrade to Pro to export or save quotations.');
+      openUpgradeModal(msg);
+      showToast(msg);
       return null;
     }
     if (res.code === 'ENTERPRISE_REQUIRED' || res.code === 'PLAN_REQUIRED' || res.status === 403) {
       closeExportModal();
-      openUpgradeModal(res.error || 'Enterprise or Admin access required');
+      openUpgradeModal(res.error || 'Upgrade to Pro to export or save quotations.');
       return null;
     }
     showToast(res.error || 'Server pricing verification failed — please retry online.');
@@ -384,12 +397,19 @@ async function ensureQuoteQuotaAvailable(actionLabel = 'Export PDF Quotation') {
     return false;
   }
   const usage = await refreshMonthlyQuota();
+  const resolvedPlan = String(authState.quota?.plan ?? usage.plan ?? ent.planTier ?? '').trim().toLowerCase();
   const limit = Number(usage.limit || PRO_MONTHLY_QUOTE_LIMIT);
   const used = Math.max(0, Number(usage.used || 0));
-  if (!usage.allowed || used >= limit) {
+  const remaining = usage.remaining != null ? Number(usage.remaining) : (resolvedPlan === 'pro' ? Math.max(0, limit - used) : null);
+  if (!usage.allowed || (resolvedPlan === 'pro' && remaining === 0)) {
     closeExportModal();
-    openUpgradeModal(`Monthly Pro limit reached (${used}/${limit} used this month). Upgrade to Enterprise for unlimited quotations`);
-    showToast(`Monthly Pro limit reached (${limit}/${limit} used). Upgrade to Enterprise.`);
+    const msg = formatQuotaDeniedMessage({
+      plan: resolvedPlan,
+      remaining,
+      reason: authState.quota?.reason || usage.reason || 'Upgrade to Pro to export or save quotations.',
+    });
+    openUpgradeModal(msg);
+    showToast(msg);
     return false;
   }
   return true;
@@ -615,6 +635,7 @@ function syncEntitlementDebugObject() {
     monthlyQuotaUsed: authState.monthlyQuota?.used ?? 0,
     monthlyQuotaLimit: ent.monthlyQuoteLimit,
     planTier: ent.planTier,
+    uiPlanMode: getUiPlanMode(ent),
     profileStatus: d.profileStatus,
     quotaStatus: d.quotaStatus,
     getSessionStatus: d.getSessionStatus,
@@ -623,7 +644,7 @@ function syncEntitlementDebugObject() {
     lastEvent: d.lastEvent,
     lastCheckedAt: d.lastCheckedAt,
     serverVerified: Boolean(ent.serverVerified),
-    swCache: 'led-wallpro-v25',
+    swCache: 'led-wallpro-v27',
   };
 }
 
@@ -663,9 +684,9 @@ function syncEntitlementUI() {
     }
   }
 
-  // Only hide 3D and Studio tabs when the resolved user is strictly 'pro' with is_admin === false
+  // Hide 3D tab only when strictly 'pro' (is_admin === false). Studio tab is always visible for all plans.
   nav3dBtn?.classList.toggle('hidden', ent.isStrictPro);
-  navStudioBtn?.classList.toggle('hidden', ent.isStrictPro);
+  navStudioBtn?.classList.remove('hidden');
 
   exportLock?.classList.toggle('hidden', ent.isPro);
   nav3dLock?.classList.toggle('hidden', ent.hasFullAccess);
@@ -685,12 +706,16 @@ function syncEntitlementUI() {
 function switchTab(tabId, { silentRedirect = false } = {}) {
   closeExportPopover();
   const ent = getEnt();
+  const uiMode = getUiPlanMode(ent);
   let targetTab = tabId || 'calc';
-  if ((targetTab === 'view3d' || targetTab === 'studio') && ent.isStrictPro) {
+  if (targetTab === 'view3d' && ent.isStrictPro) {
     if (!silentRedirect) {
-      openUpgradeModal(targetTab === 'studio' ? 'LED Studio (Enterprise / Admin)' : 'Interactive 3D View (Enterprise / Admin)');
+      openUpgradeModal('Interactive 3D View (Enterprise / Admin)');
     }
     targetTab = 'calc';
+  }
+  if (targetTab === 'studio' && uiMode !== 'admin' && state.studio?.subTab === 'matrix') {
+    state.studio.subTab = 'catalog';
   }
   if (targetTab !== 'view3d' && unmount3D) {
     unmount3D();
@@ -776,6 +801,8 @@ function renderActiveTab() {
       getEffectiveBrand,
       triggerDownload: triggerFileDownload,
       showToast,
+      planMode: getUiPlanMode(getEnt()),
+      onUpgradePrompt: openUpgradeModal,
     });
   }
   else if (state.activeTab === 'diagnose') renderDiagnoseTab();
@@ -1245,7 +1272,7 @@ function buildCalcOutputsHtml(r) {
       </div>
     </div>
 
-    ${getEnt().isStrictPro ? '' : buildStructuralLoadCardHtml(r)}
+    ${buildStructuralLoadSectionHtml(r)}
 
     ${buildProjectSolutionHtml(r)}
 
@@ -1281,6 +1308,25 @@ function buildCalcOutputsHtml(r) {
       </div>
     </div>
   `;
+}
+
+function buildStructuralLoadSectionHtml(r) {
+  const mode = getUiPlanMode();
+  if (mode === 'pro') return '';
+  if (mode === 'free') {
+    return `
+      <div class="card accent-amber locked-entry-card" id="structural-load-locked" role="button" tabindex="0" aria-label="Unlock Structural Load, Mounting and Hardware Requirements">
+        <div class="card-header" style="margin-bottom:0;">
+          <div>
+            <h2 class="card-title"><span class="lock-inline-ico" aria-hidden="true">🔒</span> Structural Load, Mounting &amp; Hardware Requirements</h2>
+            <p class="card-sub">Dead load, foundation pit, fasteners &amp; interactive 3D drawing — tap to unlock</p>
+          </div>
+          <span class="badge amber">🔒 LOCKED</span>
+        </div>
+      </div>
+    `;
+  }
+  return buildStructuralLoadCardHtml(r);
 }
 
 function buildStructuralLoadCardHtml(r) {
@@ -1626,6 +1672,17 @@ function bindDynamicOutputEvents() {
     });
   }
 
+  const lockedStruct = document.getElementById('structural-load-locked');
+  if (lockedStruct) {
+    lockedStruct.addEventListener('click', () => openUpgradeModal('Structural Load, Mounting & Hardware Requirements'));
+    lockedStruct.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openUpgradeModal('Structural Load, Mounting & Hardware Requirements');
+      }
+    });
+  }
+
   document.querySelectorAll('[data-ctrl-brand]').forEach((el) => {
     el.addEventListener('click', () => {
       if (!getEnt().isPro) {
@@ -1654,7 +1711,7 @@ function bindDynamicOutputEvents() {
     try { window.__activeStructViewer.destroy(); } catch {}
     window.__activeStructViewer = null;
   }
-  if (structCanvas && !getEnt().isStrictPro) {
+  if (structCanvas && getUiPlanMode() === 'admin') {
     const structReport = calculateWall(state.input, state.spares);
     const viewer = mountStructural3DViewer(structCanvas, structReport, {
       preset: 'ISO',
@@ -2608,7 +2665,7 @@ function renderPrintQuote(r, q) {
       `;
     })() : ''}
 
-    ${r.structuralLoad ? (() => {
+    ${getUiPlanMode() === 'admin' && r.structuralLoad ? (() => {
       const sl = r.structuralLoad;
       const cv = sl.civilRequirement || {};
       return `
@@ -2927,7 +2984,9 @@ const STUDIO_SUB_LABELS = {
 function getActiveContextLabel() {
   const tab = state.activeTab || 'calc';
   if (tab === 'studio') {
-    const sub = STUDIO_SUB_LABELS[state.studio?.subTab] || 'Matrix';
+    const rawSub = state.studio?.subTab || 'catalog';
+    const effectiveSub = getUiPlanMode() !== 'admin' && rawSub === 'matrix' ? 'catalog' : rawSub;
+    const sub = STUDIO_SUB_LABELS[effectiveSub] || 'Catalog';
     return `Studio • ${sub}`;
   }
   return TAB_LABELS[tab] || 'Calc';
@@ -2945,7 +3004,9 @@ function syncExportPopoverContext() {
     if (!ent.isPro) {
       pdfSub.textContent = 'Pro • Watermarked spec & quote PDF';
     } else if (ent.hasFullAccess && state.activeTab === 'studio') {
-      pdfSub.textContent = 'Print Studio matrix, curve & room spec';
+      pdfSub.textContent = getUiPlanMode(ent) === 'admin'
+        ? 'Print Studio matrix, curve & room spec'
+        : 'Print Studio curve & room spec';
     } else if (ent.hasFullAccess) {
       pdfSub.textContent = 'Flattened watermarked 2-Page PDF (w/ 3D)';
     } else {
@@ -3085,7 +3146,7 @@ async function handleExportPopPdf() {
     const snap = computeStudioSnapshot(state.studio);
     const sheet = document.getElementById('print-quote-sheet');
     if (sheet) {
-      sheet.innerHTML = buildStudioPrintHtml(state.studio, snap, getEffectiveBrand());
+      sheet.innerHTML = buildStudioPrintHtml(state.studio, snap, getEffectiveBrand(), getUiPlanMode(ent));
     }
     showToast('Generating watermarked Studio Client Spec PDF…');
     const effBrand = getEffectiveBrand();
@@ -3320,7 +3381,7 @@ function handleExportPopJson() {
       totalCabinets: r.cabinet?.totalCabinets ?? 0,
       maxKw: Number((r.peakKw || 0).toFixed(2)),
       avgKw: Number((r.avgKw || 0).toFixed(2)),
-      structuralLoad: r.structuralLoad || null,
+      structuralLoad: getUiPlanMode() === 'admin' ? (r.structuralLoad || null) : null,
       gstPct: state.pricing.gstPct,
       quoteGrandTotalInr: q?.grandTotal || 0,
       quoteRef: state.pricing.quoteRef,
@@ -3964,14 +4025,19 @@ async function handleSaveCurrentProject() {
   }
   if (!gate.allowed) {
     if (gate.code === 'QUOTA_EXCEEDED') {
-      openUpgradeModal('Monthly Pro limit reached (20/20 quotations). Upgrade to Enterprise for unlimited access');
+      const qData = {
+        plan: gate.entitlements?.planTier ?? authState.quota?.plan ?? getEnt().planTier,
+        remaining: gate.entitlements?.monthlyQuoteRemaining ?? authState.quota?.remaining ?? null,
+        reason: authState.quota?.reason || gate.error,
+      };
+      openUpgradeModal(formatQuotaDeniedMessage(qData, 'Upgrade to Pro to export or save quotations.'));
       return;
     }
     if (!authState.user) {
       openAuthModal('signin');
       return;
     }
-    openUpgradeModal('Save Project to Cloud');
+    openUpgradeModal('Upgrade to Pro to export or save quotations.');
     return;
   }
   const projectName = state.input.buildName?.trim() || `${state.pricing.clientName || 'LED Wall'} (${state.input.pitchId})`;
@@ -4055,7 +4121,11 @@ async function handleSessionChange(session) {
     renderAuthDiagnostics();
   }
 
-  if (ent.isStrictPro && (state.activeTab === 'view3d' || state.activeTab === 'studio')) {
+  if (getUiPlanMode(ent) !== 'admin' && state.studio?.subTab === 'matrix') {
+    state.studio.subTab = 'catalog';
+    saveState();
+  }
+  if (ent.isStrictPro && state.activeTab === 'view3d') {
     switchTab('calc', { silentRedirect: true });
     return;
   }
@@ -4322,8 +4392,11 @@ function init() {
     });
   }
 
-  // Always start safely on Calc if 3D/Studio tab was cached without Enterprise/Admin access
-  const initialTab = (state.activeTab === 'view3d' || state.activeTab === 'studio') && !getEnt().hasFullAccess
+  // Always start safely on Calc if 3D tab was cached without Enterprise/Admin access; keep Studio reachable
+  if (getUiPlanMode() !== 'admin' && state.studio?.subTab === 'matrix') {
+    state.studio.subTab = 'catalog';
+  }
+  const initialTab = state.activeTab === 'view3d' && !getEnt().hasFullAccess
     ? 'calc'
     : (state.activeTab || 'calc');
   switchTab(initialTab, { silentRedirect: true });

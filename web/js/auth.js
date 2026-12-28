@@ -229,9 +229,28 @@ function normalizeQuotaResponse(raw) {
     remaining,
     unlimited,
     allowed: unlimited ? true : Boolean((limit || 0) > 0 && used < (limit || 0) && row.allowed !== false),
+    reason: typeof row.reason === 'string' && row.reason.trim() ? row.reason.trim() : '',
     source: 'get_quotation_quota',
     raw: row,
   };
+}
+
+/**
+ * Formats quota/export denial text safely:
+ * - Only returns "Monthly Pro limit reached (20/20)" when `data?.plan === 'pro'` AND `data?.remaining === 0`.
+ * - For `free` users (`data?.plan === 'free'`), returns `data?.reason` ("Upgrade to Pro to export or save quotations.").
+ */
+export function formatQuotaDeniedMessage(data, fallback = 'Upgrade to Pro to export or save quotations.') {
+  const plan = String(data?.plan ?? data?.plan_tier ?? '').trim().toLowerCase();
+  const remRaw = data?.remaining ?? data?.monthly_quote_remaining ?? data?.monthlyQuoteRemaining;
+  const remaining = remRaw == null ? null : Number(remRaw);
+  if (plan === 'pro' && remaining === 0) {
+    return 'Monthly Pro limit reached (20/20)';
+  }
+  if (plan === 'free') {
+    return String(data?.reason || data?.error || data?.message || 'Upgrade to Pro to export or save quotations.');
+  }
+  return String(data?.reason || data?.error || data?.message || fallback);
 }
 
 /**
@@ -669,8 +688,13 @@ export async function consumeQuotationCredit() {
     }
     const row = Array.isArray(data) ? data[0] : data;
     if (row && typeof row === 'object' && row.allowed === false) {
-      const msg = String(row.error || row.message || `Monthly Pro limit reached (${PRO_MONTHLY_QUOTE_LIMIT}/${PRO_MONTHLY_QUOTE_LIMIT}).`);
-      return { ok: false, code: 'QUOTA_EXCEEDED', quota: normalizeQuotaResponse(row), error: new Error(msg) };
+      const plan = String(row.plan ?? row.plan_tier ?? '').trim().toLowerCase();
+      const remRaw = row.remaining ?? row.monthly_quote_remaining;
+      const remaining = remRaw == null ? null : Number(remRaw);
+      const isProExhausted = (plan === 'pro' && remaining === 0);
+      const msg = formatQuotaDeniedMessage(row, 'Upgrade to Pro to export or save quotations.');
+      const code = isProExhausted ? 'QUOTA_EXCEEDED' : (plan === 'free' ? 'PLAN_REQUIRED' : 'DENIED');
+      return { ok: false, code, quota: normalizeQuotaResponse(row), raw: row, error: new Error(msg) };
     }
     const normalized = normalizeQuotaResponse(row);
     if (normalized) {

@@ -187,7 +187,7 @@ function buildInspectPanelHtml(cell, allowActions = true) {
   `;
 }
 
-function buildCatalogViewHtml(studio) {
+function buildCatalogViewHtml(studio, planMode = 'admin') {
   const all = getAllCabinets(studio.customCabinets);
   const q = String(studio.searchQuery || '').trim().toLowerCase();
   const filtered = all.filter((cab) => {
@@ -251,7 +251,7 @@ function buildCatalogViewHtml(studio) {
               <div class="studio-cab-note">${esc(cab.notes || '')}${cab.unitRateInr > 0 ? ` • <strong>₹${f0(cab.unitRateInr)}/cab</strong>` : ''}</div>
               <div class="studio-cab-actions">
                 <button type="button" class="chip ${isPri ? 'active' : ''}" data-set-pri="${esc(cab.id)}">${isPri ? '✓ Primary' : 'Set Primary'}</button>
-                <button type="button" class="chip ${isSec ? 'active' : ''}" data-set-sec="${esc(cab.id)}">${isSec ? '✓ Fill Cab' : '+ Fill Cab'}</button>
+                ${planMode === 'admin' ? `<button type="button" class="chip ${isSec ? 'active' : ''}" data-set-sec="${esc(cab.id)}">${isSec ? '✓ Fill Cab' : '+ Fill Cab'}</button>` : ''}
                 <button type="button" class="chip" data-send-curve="${esc(cab.id)}">Curve</button>
                 ${cab.isCustom ? `
                   <button type="button" class="chip" data-edit-cust="${esc(cab.id)}">Edit</button>
@@ -859,7 +859,8 @@ function buildRoomViewHtml(studio, room) {
   `;
 }
 
-export function openStudioMatrixModal(studio) {
+export function openStudioMatrixModal(studio, planMode = 'admin') {
+  if (planMode !== 'admin') return;
   const modal = document.getElementById('studio-matrix-modal');
   if (!modal) return;
   const { matrix } = computeStudioSnapshot(studio);
@@ -895,13 +896,16 @@ export function closeStudioMatrixModal() {
   document.getElementById('studio-matrix-modal')?.classList.add('hidden');
 }
 
-export function buildStudioPrintHtml(studio, snap, effBrand) {
+export function buildStudioPrintHtml(studio, snap, effBrand, planMode = 'admin') {
   const { matrix, curve, room } = snap;
+  const includeMatrix = planMode === 'admin';
   const wmUrl = getLockedWatermarkPageDataUrl();
   const wmImg = wmUrl ? `<img class="pq-watermark-overlay" src="${wmUrl}" alt="" aria-hidden="true" />` : '';
   const lockedFoot = `<div style="font-size:7.6px;color:#475569;margin-top:3px;">Generated via ${esc(LOCKED_CMS_WATERMARK.companyTitle)} • ${esc(LOCKED_CMS_WATERMARK.gstin)} • ${esc(LOCKED_CMS_WATERMARK.website)}</div>`;
   const dateStr = new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
   const gstLine = effBrand.gstin ? ` • GSTIN: ${esc(effBrand.gstin)}` : '';
+  const curveIdx = includeMatrix ? 2 : 1;
+  const roomIdx = includeMatrix ? 3 : 2;
 
   return `
     <div class="pq-page">
@@ -910,7 +914,7 @@ export function buildStudioPrintHtml(studio, snap, effBrand) {
           <img src="${esc(effBrand.logoSrc || './icons/cms-logo.png')}" alt="Logo" />
           <div>
             <h1>${esc(effBrand.displayName || LOCKED_CMS_WATERMARK.companyTitle)}</h1>
-            <p>Cabinet Matrix, Curve Planner &amp; Immersive Room Studio Summary</p>
+            <p>${includeMatrix ? 'Cabinet Matrix, Curve Planner &amp; Immersive Room Studio Summary' : 'Catalog, Curve Planner &amp; Immersive Room Studio Summary'}</p>
             <p>${esc(effBrand.phone || '')} • ${esc(effBrand.website || '')}${gstLine}</p>
           </div>
         </div>
@@ -920,6 +924,7 @@ export function buildStudioPrintHtml(studio, snap, effBrand) {
         </div>
       </div>
 
+      ${includeMatrix ? `
       <div class="pq-box" style="margin:10px 0;">
         <h3>1. Cabinet Matrix Breakdown (${esc(matrix.fitMode)} • ${esc(matrix.rounding)})</h3>
         <div class="pq-rows">
@@ -931,9 +936,10 @@ export function buildStudioPrintHtml(studio, snap, effBrand) {
           ${matrix.breakdown.map((b) => `<div class="pq-row"><span>${esc(b.cabinet.sku)} (${b.wMm}×${b.hMm} mm)</span><strong>${b.qty}× • ${b.totalWeightKg} kg • ${(b.totalMaxW / 1000).toFixed(2)} kW</strong></div>`).join('')}
         </div>
       </div>
+      ` : ''}
 
-      <div class="pq-box" style="margin-bottom:10px;">
-        <h3>2. Curved Screen Planner (${esc(curve.direction)} • ${esc(curve.env)})</h3>
+      <div class="pq-box" style="margin:${includeMatrix ? '0 0 10px' : '10px 0'};">
+        <h3>${curveIdx}. Curved Screen Planner (${esc(curve.direction)} • ${esc(curve.env)})</h3>
         <div class="pq-rows">
           <div class="pq-row"><span>Selected Cabinet</span><strong>${esc(curve.cabinet.sku)} (${curve.cabinet.wMm}×${curve.cabinet.hMm} mm)</strong></div>
           <div class="pq-row"><span>Geometry</span><strong>Arc ${curve.arcLengthM} m • Chord ${curve.chordWidthM} m • R=${curve.radiusM} m • Depth ${curve.sagittaM} m</strong></div>
@@ -943,7 +949,7 @@ export function buildStudioPrintHtml(studio, snap, effBrand) {
       </div>
 
       <div class="pq-box" style="margin-bottom:10px;">
-        <h3>3. Immersive LED Room (${esc(room.modeLabel)} — ${room.widthM}×${room.lengthM}×${room.heightM} m)</h3>
+        <h3>${roomIdx}. Immersive LED Room (${esc(room.modeLabel)} — ${room.widthM}×${room.lengthM}×${room.heightM} m)</h3>
         <div class="pq-rows">
           <div class="pq-row"><span>Room Totals</span><strong>${room.totalCabinets} cabs • ${room.totalAreaSqM} m² • ${room.totalPixels.toLocaleString('en-IN')} px (${room.megapixels} MP) • ${room.totalMaxKw} kW • ${f0(room.totalWeightKg)} kg</strong></div>
           <div class="pq-row"><span>Control Ecosystem &amp; Redundancy</span><strong>${esc(room.controllerBrand)} • ${room.redundancy ? '1+1 Hot-Backup ENABLED' : 'Single Path'} • ${room.totalPorts} ports</strong></div>
@@ -971,25 +977,47 @@ export function renderStudioTab({
   getEffectiveBrand,
   triggerDownload,
   showToast,
+  planMode = 'admin',
+  onUpgradePrompt = null,
 }) {
   if (!container) return;
   destroyStudioCanvases();
 
+  const mode = planMode === 'free' || planMode === 'pro' ? planMode : 'admin';
+  const matrixUnlocked = mode === 'admin';
+  const validSubTabs = matrixUnlocked ? ['catalog', 'matrix', 'curve', 'room'] : ['catalog', 'curve', 'room'];
+  if (!validSubTabs.includes(studio.subTab)) {
+    studio.subTab = 'catalog';
+    onSave?.();
+  }
+
   const snap = computeStudioSnapshot(studio);
   const { matrix, curve, room } = snap;
+  const studioTitle = matrixUnlocked ? 'Cabinet Matrix, Curve &amp; Room Studio' : 'Studio: Catalog, Curve &amp; Room 3D';
+  const studioSub = matrixUnlocked
+    ? 'Catalog • Custom Order Builder • Mixed Auto-Fit • Curve Planner • Immersive 3D Room'
+    : 'Catalog • Custom Order Builder • Curve Planner • Immersive 3D Room';
+  const studioBadge = mode === 'admin' ? 'ENTERPRISE' : mode === 'pro' ? 'PRO' : 'FREE';
+  const studioBadgeClass = mode === 'admin' ? 'amber' : mode === 'pro' ? 'green' : '';
+
+  const matrixTabBtn = mode === 'admin'
+    ? `<button type="button" class="${studio.subTab === 'matrix' ? 'active' : ''}" data-st-tab="matrix">Matrix</button>`
+    : mode === 'free'
+      ? `<button type="button" class="is-locked" data-st-tab-locked="matrix" aria-label="Matrix Builder (Locked — Upgrade)">🔒 Matrix</button>`
+      : '';
 
   container.innerHTML = `
     <div class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">Cabinet Matrix, Curve &amp; Room Studio</h2>
-          <p class="card-sub">Catalog • Custom Order Builder • Mixed Auto-Fit • Curve Planner • Immersive 3D Room</p>
+          <h2 class="card-title">${studioTitle}</h2>
+          <p class="card-sub">${studioSub}</p>
         </div>
-        <span class="badge amber">PRO STUDIO</span>
+        <span class="badge ${studioBadgeClass}">${studioBadge}</span>
       </div>
       <div class="segmented studio-subtabs" role="tablist">
         <button type="button" class="${studio.subTab === 'catalog' ? 'active' : ''}" data-st-tab="catalog">Catalog</button>
-        <button type="button" class="${studio.subTab === 'matrix' ? 'active' : ''}" data-st-tab="matrix">Matrix</button>
+        ${matrixTabBtn}
         <button type="button" class="${studio.subTab === 'curve' ? 'active' : ''}" data-st-tab="curve">Curve</button>
         <button type="button" class="${studio.subTab === 'room' ? 'active' : ''}" data-st-tab="room">Room 3D</button>
       </div>
@@ -1000,22 +1028,38 @@ export function renderStudioTab({
       </div>
     </div>
 
-    ${studio.subTab === 'catalog' ? buildCatalogViewHtml(studio) : ''}
-    ${studio.subTab === 'matrix' ? buildMatrixViewHtml(studio, matrix) : ''}
+    ${studio.subTab === 'catalog' ? buildCatalogViewHtml(studio, mode) : ''}
+    ${matrixUnlocked && studio.subTab === 'matrix' ? buildMatrixViewHtml(studio, matrix) : ''}
     ${studio.subTab === 'curve' ? buildCurveViewHtml(studio, curve) : ''}
     ${studio.subTab === 'room' ? buildRoomViewHtml(studio, room) : ''}
   `;
 
   const rerender = () => renderStudioTab({
-    container, studio, onSave, onApplyToQuote, getEffectiveBrand, triggerDownload, showToast,
+    container,
+    studio,
+    onSave,
+    onApplyToQuote,
+    getEffectiveBrand,
+    triggerDownload,
+    showToast,
+    planMode: mode,
+    onUpgradePrompt,
   });
 
   // Sub-tab switcher
   container.querySelectorAll('[data-st-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      studio.subTab = btn.dataset.stTab;
-      onSave();
+      const next = btn.dataset.stTab;
+      if (!validSubTabs.includes(next)) return;
+      studio.subTab = next;
+      onSave?.();
       rerender();
+    });
+  });
+
+  container.querySelectorAll('[data-st-tab-locked]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      onUpgradePrompt?.('Mixed Cabinet Matrix Builder');
     });
   });
 
@@ -1032,7 +1076,7 @@ export function renderStudioTab({
   container.querySelector('#st-export-json')?.addEventListener('click', () => {
     const jsonObj = buildStudioExportJson({
       studioState: studio,
-      matrixResult: matrix,
+      matrixResult: matrixUnlocked ? matrix : null,
       curveResult: curve,
       roomResult: room,
       customCabinets: studio.customCabinets,
@@ -1046,7 +1090,7 @@ export function renderStudioTab({
   container.querySelector('#st-print-summary')?.addEventListener('click', () => {
     const sheet = document.getElementById('print-quote-sheet');
     if (!sheet) return;
-    sheet.innerHTML = buildStudioPrintHtml(studio, snap, getEffectiveBrand());
+    sheet.innerHTML = buildStudioPrintHtml(studio, snap, getEffectiveBrand(), mode);
     showToast('Opening watermarked Studio print summary…');
     setTimeout(() => window.print(), 80);
   });
@@ -1154,7 +1198,7 @@ export function renderStudioTab({
   });
 
   // ── MATRIX EVENTS ─────────────────────────────────────────────────────────
-  if (studio.subTab === 'matrix') {
+  if (matrixUnlocked && studio.subTab === 'matrix') {
     const clearManual = () => { studio.manualCells = null; selectedInspectCell = null; };
     const bindChange = (sel, fn) => container.querySelector(sel)?.addEventListener('change', (e) => {
       fn(e);
@@ -1412,7 +1456,7 @@ export function renderStudioTab({
     container.querySelector('#mx-zoom-in')?.addEventListener('click', () => activeMatrixCtrl?.zoomIn());
     container.querySelector('#mx-zoom-out')?.addEventListener('click', () => activeMatrixCtrl?.zoomOut());
     container.querySelector('#mx-fit')?.addEventListener('click', () => activeMatrixCtrl?.fit());
-    container.querySelector('#btn-open-fs-matrix')?.addEventListener('click', () => openStudioMatrixModal(studio));
+    container.querySelector('#btn-open-fs-matrix')?.addEventListener('click', () => openStudioMatrixModal(studio, mode));
   }
 
   // ── CURVE EVENTS ──────────────────────────────────────────────────────────

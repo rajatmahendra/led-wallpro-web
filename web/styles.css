@@ -1531,6 +1531,20 @@ tr.pitch-row:hover { background: var(--elevated); }
   padding: 8px 16px;
 }
 
+.locked-entry-card {
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.locked-entry-card:hover,
+.locked-entry-card:focus-visible {
+  border-color: color-mix(in srgb, var(--amber) 75%, var(--outline));
+  background: color-mix(in srgb, var(--amber-container) 18%, var(--surface));
+  outline: none;
+}
+.lock-inline-ico {
+  margin-right: 4px;
+}
+
 .enterprise-rate-strip {
   display: flex;
   flex-direction: column;
@@ -1589,6 +1603,15 @@ tr.pitch-row:hover { background: var(--elevated); }
 .studio-subtabs button {
   font-size: 12px;
   min-height: 40px;
+}
+.studio-subtabs button.is-locked {
+  color: var(--amber);
+  opacity: 0.9;
+}
+.studio-subtabs button.is-locked:hover,
+.studio-subtabs button.is-locked:focus-visible {
+  background: color-mix(in srgb, var(--amber-container) 28%, transparent);
+  outline: none;
 }
 .studio-search-row {
   display: flex;
