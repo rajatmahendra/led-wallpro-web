@@ -25,6 +25,16 @@ import {
   mountImmersiveRoomCanvas,
   mountMatrixViewport,
 } from './studio-canvas.js';
+import {
+  DEFAULT_UNIFIED_BUILDER_STATE,
+  normalizeUnifiedBuilderState,
+  solveWallSegments,
+} from './wall-builder-engine.js';
+import {
+  bindUnifiedWallBuilderEvents,
+  buildUnifiedWallBuilderHtml,
+  destroyWallBuilderCanvases,
+} from './wall-builder-ui.js';
 
 export const DEFAULT_STUDIO_STATE = {
   subTab: 'catalog', // 'catalog' | 'matrix' | 'curve' | 'room'
@@ -90,6 +100,7 @@ export const DEFAULT_STUDIO_STATE = {
   },
   customCabinets: [],
   editingCustomId: null,
+  unifiedBuilder: structuredClone(DEFAULT_UNIFIED_BUILDER_STATE),
 };
 
 let activeMatrixCtrl = null;
@@ -100,6 +111,7 @@ let selectedInspectCell = null;
 export function destroyStudioCanvases() {
   if (activeMatrixCtrl) { activeMatrixCtrl.destroy(); activeMatrixCtrl = null; }
   if (activeRoomCtrl) { activeRoomCtrl.destroy(); activeRoomCtrl = null; }
+  destroyWallBuilderCanvases();
 }
 
 function getTargetDimsMm(studio) {
@@ -157,7 +169,8 @@ export function computeStudioSnapshot(studio) {
     floorCabinet: DEFAULT_FLOOR_CABINET,
     customCabinets: studio.customCabinets,
   });
-  return { matrix, curve, room, primary, secondary };
+  const unifiedSolved = solveWallSegments(normalizeUnifiedBuilderState(studio.unifiedBuilder));
+  return { matrix, curve, room, primary, secondary, unifiedSolved };
 }
 
 function buildInspectPanelHtml(cell, allowActions = true) {
@@ -958,6 +971,21 @@ export function buildStudioPrintHtml(studio, snap, effBrand, planMode = 'admin')
         </div>
       </div>
 
+      ${snap.unifiedSolved ? (() => {
+        const u = snap.unifiedSolved;
+        return `
+          <div class="pq-box" style="margin-bottom:10px;">
+            <h3>${roomIdx + 1}. Module → Cabinet → Segment Wall Builder (${esc(u.moduleSpec.moduleType)} P${u.moduleSpec.pitchMm} • ${u.moduleSpec.wMm}×${u.moduleSpec.hMm} mm)</h3>
+            <div class="pq-rows">
+              <div class="pq-row"><span>Path / Height / Status</span><strong>${f2(u.totals.pathLengthM)} m × ${f2(u.wallHeightMm / 1000)} m • ${esc(u.overallStatus.replace('_', ' '))}</strong></div>
+              <div class="pq-row"><span>Totals / Control</span><strong>${u.totals.cabinets} cabs • ${u.totals.modules} mods • ${u.totals.megapixels} MP • ${u.totals.receivingCards} Rx • ${u.totals.dataPorts} ports • ${f2(u.totals.maxKw)} kW</strong></div>
+              ${u.segments.map((sr) => `<div class="pq-row"><span>S${sr.index + 1} ${esc(sr.seg.label)} (${esc(sr.seg.type)})</span><strong>${esc(sr.note)}</strong></div>`).join('')}
+              ${u.fillers.map((fl) => `<div class="pq-row"><span>Filler S${fl.segmentIndex}</span><strong>${fl.widthMm}×${fl.heightMm} mm (${fl.suggestedCols}×${fl.suggestedRows} mod)</strong></div>`).join('')}
+            </div>
+          </div>
+        `;
+      })() : ''}
+
       <div class="pq-footer">
         <div>
           <div>Indicative engineering spec; confirm structural drawings, rigging loads &amp; site power on-site.</div>
@@ -1006,6 +1034,10 @@ export function renderStudioTab({
       ? `<button type="button" class="is-locked" data-st-tab-locked="matrix" aria-label="Matrix Builder (Locked — Upgrade)">🔒 Matrix</button>`
       : '';
 
+  studio.unifiedBuilder = normalizeUnifiedBuilderState(studio.unifiedBuilder);
+  const debugAll = Boolean(studio.unifiedBuilder.debugShowAllControls);
+  const showUnified = debugAll || studio.subTab === 'catalog' || studio.subTab === 'curve';
+
   container.innerHTML = `
     <div class="card">
       <div class="card-header">
@@ -1013,7 +1045,7 @@ export function renderStudioTab({
           <h2 class="card-title">${studioTitle}</h2>
           <p class="card-sub">${studioSub}</p>
         </div>
-        <span class="badge ${studioBadgeClass}">${studioBadge}</span>
+        <span class="badge ${debugAll ? 'amber' : studioBadgeClass}">${debugAll ? 'DEBUG ALL' : studioBadge}</span>
       </div>
       <div class="segmented studio-subtabs" role="tablist">
         <button type="button" class="${studio.subTab === 'catalog' ? 'active' : ''}" data-st-tab="catalog">Catalog</button>
@@ -1028,10 +1060,11 @@ export function renderStudioTab({
       </div>
     </div>
 
-    ${studio.subTab === 'catalog' ? buildCatalogViewHtml(studio, mode) : ''}
-    ${matrixUnlocked && studio.subTab === 'matrix' ? buildMatrixViewHtml(studio, matrix) : ''}
-    ${studio.subTab === 'curve' ? buildCurveViewHtml(studio, curve) : ''}
-    ${studio.subTab === 'room' ? buildRoomViewHtml(studio, room) : ''}
+    ${showUnified ? buildUnifiedWallBuilderHtml(studio, { planMode: mode }) : ''}
+    ${debugAll || studio.subTab === 'catalog' ? buildCatalogViewHtml(studio, mode) : ''}
+    ${matrixUnlocked && (debugAll || studio.subTab === 'matrix') ? buildMatrixViewHtml(studio, matrix) : ''}
+    ${debugAll || studio.subTab === 'curve' ? buildCurveViewHtml(studio, curve) : ''}
+    ${debugAll || studio.subTab === 'room' ? buildRoomViewHtml(studio, room) : ''}
   `;
 
   const rerender = () => renderStudioTab({
@@ -1063,6 +1096,53 @@ export function renderStudioTab({
     });
   });
 
+  // Unified Module → Cabinet → Segment Wall Builder events
+  if (showUnified) {
+    bindUnifiedWallBuilderEvents({
+      container,
+      studio,
+      onSave,
+      rerender,
+      showToast,
+      onUpgradePrompt,
+      onJumpToMatrix: () => {
+        if (!matrixUnlocked) {
+          onUpgradePrompt?.('Mixed Cabinet Matrix Builder');
+          return;
+        }
+        studio.subTab = 'matrix';
+        onSave?.();
+        rerender();
+      },
+      onSaveCustomCabinet: (draft) => {
+        const cab = normalizeCustomCabinet({
+          name: draft.name,
+          sku: draft.sku,
+          category: draft.maxCurveLockDeg > 0 ? 'RENTAL' : 'FIXED',
+          wMm: draft.wMm,
+          hMm: draft.hMm,
+          dMm: draft.dMm,
+          defaultPitch: draft.pitchMm,
+          weightKg: draft.weightKg,
+          maxWatts: draft.maxWatts,
+          avgWatts: draft.avgWatts,
+          serviceAccess: draft.serviceAccess,
+          maxCurveLockDeg: draft.maxCurveLockDeg,
+          env: draft.env || 'INDOOR',
+          moqNote: `${draft.cols}×${draft.rows} mod • ${draft.material} • ${draft.jointBendType} • ${draft.receivingCards} Rx / ${draft.portsNeeded} ports`,
+        });
+        studio.customCabinets = studio.customCabinets || [];
+        const idx = studio.customCabinets.findIndex((c) => c.sku === cab.sku);
+        if (idx >= 0) studio.customCabinets[idx] = { ...cab, id: studio.customCabinets[idx].id };
+        else studio.customCabinets.unshift(cab);
+        studio.primaryCabId = cab.id;
+        studio.pitchMm = cab.defaultPitch;
+        onSave?.();
+        showToast?.(`Saved custom cabinet ${cab.sku} (${cab.wMm}×${cab.hMm} mm) to Catalog & BOM!`);
+      },
+    });
+  }
+
   // Global Studio Export / Integration Bar
   container.querySelector('#st-apply-quote')?.addEventListener('click', () => {
     onApplyToQuote({
@@ -1070,6 +1150,7 @@ export function renderStudioTab({
       matrix,
       curve,
       room,
+      unifiedSolved: snap.unifiedSolved,
     });
   });
 
@@ -1081,6 +1162,7 @@ export function renderStudioTab({
       roomResult: room,
       customCabinets: studio.customCabinets,
       brandMeta: getEffectiveBrand(),
+      unifiedResult: snap.unifiedSolved,
     });
     const fname = `LED_WallPro_Studio_${new Date().toISOString().slice(0, 10)}.json`;
     triggerDownload(JSON.stringify(jsonObj, null, 2), fname, 'application/json;charset=utf-8');

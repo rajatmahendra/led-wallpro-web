@@ -81,6 +81,7 @@ import {
   renderStudioTab,
 } from './studio-ui.js';
 import { buildStudioExportJson } from './studio-catalog.js';
+import { normalizeUnifiedBuilderState } from './wall-builder-engine.js';
 import {
   buildBomCsv,
   buildRoomConfigPayload,
@@ -548,6 +549,7 @@ function loadState() {
         curve: { ...DEFAULT_STUDIO_STATE.curve, ...(parsed.studio?.curve || {}) },
         room: { ...DEFAULT_STUDIO_STATE.room, ...(parsed.studio?.room || {}) },
         customCabinets: Array.isArray(parsed.studio?.customCabinets) ? parsed.studio.customCabinets : [],
+        unifiedBuilder: normalizeUnifiedBuilderState(parsed.studio?.unifiedBuilder),
       },
       diagChecked: parsed.diagChecked || {},
       guideChecked: parsed.guideChecked || {},
@@ -644,7 +646,7 @@ function syncEntitlementDebugObject() {
     lastEvent: d.lastEvent,
     lastCheckedAt: d.lastCheckedAt,
     serverVerified: Boolean(ent.serverVerified),
-    swCache: 'led-wallpro-v27',
+    swCache: 'led-wallpro-v28',
   };
 }
 
@@ -732,8 +734,24 @@ function switchTab(tabId, { silentRedirect = false } = {}) {
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
-function applyStudioToQuote({ source, matrix, curve, room }) {
-  if (source === 'room' && room) {
+function applyStudioToQuote({ source, matrix, curve, room, unifiedSolved }) {
+  if (source === 'catalog' && unifiedSolved) {
+    state.input.unit = 'm';
+    state.input.width = Number(Math.max(0.5, unifiedSolved.totals.pathLengthM).toFixed(2));
+    state.input.height = Number(Math.max(0.5, unifiedSolved.wallHeightMm / 1000).toFixed(2));
+    state.input.env = 'INDOOR';
+    const closestPitch = PIXEL_PITCHES
+      .filter((p) => p.env === 'INDOOR')
+      .sort((a, b) => Math.abs(a.pitchMm - unifiedSolved.moduleSpec.pitchMm) - Math.abs(b.pitchMm - unifiedSolved.moduleSpec.pitchMm))[0];
+    if (closestPitch) state.input.pitchId = closestPitch.id;
+    state.input.useCustomModule = true;
+    state.input.customModWmm = unifiedSolved.moduleSpec.wMm;
+    state.input.customModHmm = unifiedSolved.moduleSpec.hMm;
+    state.input.buildName = `${unifiedSolved.moduleSpec.isFlexible ? 'Flex' : 'Rigid'} ${unifiedSolved.segments.length}-Seg Wall (${unifiedSolved.totals.pathLengthM}m)`;
+    state.spares.manual = true;
+    state.spares.rx = Math.max(1, Math.ceil(unifiedSolved.totals.receivingCards * 0.05));
+    showToast(`Applied ${unifiedSolved.segments.length}-segment wall (${unifiedSolved.totals.pathLengthM} m) to Quote / BOQ!`);
+  } else if (source === 'room' && room) {
     const equivH = room.heightM;
     const equivW = Math.max(1, room.totalAreaSqM / Math.max(0.5, equivH));
     state.input.unit = 'm';
@@ -3358,6 +3376,7 @@ function handleExportPopJson() {
     curveResult: studioSnap.curve,
     roomResult: studioSnap.room,
     customCabinets: state.studio.customCabinets || [],
+    unifiedResult: studioSnap.unifiedSolved || null,
     brandMeta: {
       company: effBrand.displayName,
       gstin: LOCKED_CMS_WATERMARK.gstin,

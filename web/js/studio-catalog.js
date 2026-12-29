@@ -1792,7 +1792,7 @@ export function calculateImmersiveRoom({
   };
 }
 
-export function buildStudioExportJson({ studioState, matrixResult, curveResult, roomResult, customCabinets, brandMeta }) {
+export function buildStudioExportJson({ studioState, matrixResult, curveResult, roomResult, customCabinets, brandMeta, unifiedResult = null }) {
   return {
     schemaVersion: '1.0.0',
     exportedAt: new Date().toISOString(),
@@ -1884,6 +1884,32 @@ export function buildStudioExportJson({ studioState, matrixResult, curveResult, 
           },
           surfaces: roomResult.surfaces,
           bomChecklist: roomResult.bomChecklist,
+        }
+      : null,
+    unifiedWallBuilder: unifiedResult
+      ? {
+          moduleSpec: unifiedResult.moduleSpec,
+          flatCabinet: unifiedResult.flatCabinet,
+          curveCabinet: unifiedResult.curveCabinet,
+          wallHeightMm: unifiedResult.wallHeightMm,
+          overallStatus: unifiedResult.overallStatus,
+          totals: unifiedResult.totals,
+          warnings: unifiedResult.warnings,
+          fillers: unifiedResult.fillers,
+          segments: unifiedResult.segments.map((sr) => ({
+            index: sr.index + 1,
+            label: sr.seg.label,
+            type: sr.seg.type,
+            lengthMm: sr.lengthMm,
+            cabinetCount: sr.cabinetCount,
+            remainderMm: sr.remainderMm,
+            jointAngleDeg: sr.jointAngleDeg,
+            cornerAllowanceMm: sr.cornerAllowanceMm,
+            status: sr.status,
+            note: sr.note,
+            startAnchor: sr.startAnchor,
+            endAnchor: sr.endAnchor,
+          })),
         }
       : null,
     activeStudioTab: studioState?.subTab || 'catalog',

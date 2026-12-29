@@ -1,4 +1,4 @@
-const CACHE_NAME = 'led-wallpro-v27';
+const CACHE_NAME = 'led-wallpro-v28';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -14,6 +14,8 @@ const CORE_ASSETS = [
   './js/room-configs.js',
   './js/studio-catalog.js',
   './js/studio-canvas.js',
+  './js/wall-builder-engine.js',
+  './js/wall-builder-ui.js',
   './js/studio-ui.js',
   './js/app.js',
   './icons/cms-logo.png',
